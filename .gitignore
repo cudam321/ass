@@ -1,3 +1,9 @@
 /target
-/.cef
+.DS_Store
+resources/.DS_Store
+*.pyc
 __pycache__/
+# An install hold (scripts/install.sh): local to this copy, never committed.
+.install-hold
+
+crates/*/target/

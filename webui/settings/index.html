@@ -1,0 +1,488 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light dark">
+    <title>Settings</title>
+    <link rel="stylesheet" href="../tokens.css">
+    <link rel="stylesheet" href="settings.css">
+    <script src="../apply.js"></script>
+    <script type="module" src="settings.js"></script>
+  </head>
+  <body>
+    <div class="sh-frame" role="dialog" aria-labelledby="title">
+      <div class="sh-surface">
+      <aside class="sh-rail" aria-label="Settings categories">
+        <div class="sh-rail-brand">
+          <div class="sh-mark-frame"><canvas id="mark" aria-hidden="true"></canvas></div>
+          <div>
+            <h1 class="sh-brand-title">Settings</h1>
+            <span class="sh-brand-pill num" id="build-pill">ass</span>
+          </div>
+        </div>
+
+        <nav class="sh-nav" id="tabs" role="tablist" aria-label="Settings sections" aria-orientation="vertical">
+          <button type="button" class="sh-tab" role="tab" id="tab-general" aria-controls="pane-general" aria-selected="true" data-pane="general">
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11"></path><circle class="knob" cx="5.5" cy="4.5" r="1.4"></circle><circle class="knob" cx="10.5" cy="8" r="1.4"></circle><circle class="knob" cx="6.5" cy="11.5" r="1.4"></circle></svg>
+            <span>General</span>
+          </button>
+          <button type="button" class="sh-tab" role="tab" id="tab-appearance" aria-controls="pane-appearance" aria-selected="false" tabindex="-1" data-pane="appearance">
+            <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.25"></circle><path d="M8 2.75v10.5"></path></svg>
+            <span>Appearance</span>
+          </button>
+          <button type="button" class="sh-tab" role="tab" id="tab-tabs" aria-controls="pane-tabs" aria-selected="false" tabindex="-1" data-pane="tabs">
+            <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.25" y="2.75" width="11.5" height="10.5" rx="2"></rect><path d="M6.25 2.75v10.5"></path></svg>
+            <span>Tabs &amp; Spaces</span>
+          </button>
+          <button type="button" class="sh-tab" role="tab" id="tab-profiles" aria-controls="pane-profiles" aria-selected="false" tabindex="-1" data-pane="profiles">
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.25 6.25a4.75 4.75 0 0 1 8.55-1.95"></path><path d="M12.75 9.75a4.75 4.75 0 0 1-8.55 1.95"></path><path d="M10.1 4.5h2.15V2.35M5.9 11.5H3.75v2.15"></path></svg>
+            <span>Profiles &amp; Sync</span>
+          </button>
+          <button type="button" class="sh-tab" role="tab" id="tab-privacy" aria-controls="pane-privacy" aria-selected="false" tabindex="-1" data-pane="privacy">
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.25 12.75 4v3.85c0 2.75-1.95 4.95-4.75 5.9-2.8-.95-4.75-3.15-4.75-5.9V4L8 2.25Z"></path></svg>
+            <span>Privacy &amp; Shield</span>
+          </button>
+          <button type="button" class="sh-tab" role="tab" id="tab-agents" aria-controls="pane-agents" aria-selected="false" tabindex="-1" data-pane="agents">
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.2l1.35 3.45L12.8 7l-3.45 1.35L8 11.8l-1.35-3.45L3.2 7l3.45-1.35Z"></path><circle class="ai-dot" cx="12.5" cy="3.5" r="1"></circle></svg>
+            <span>AI Agents</span>
+          </button>
+          <button type="button" class="sh-tab" role="tab" id="tab-import" aria-controls="pane-import" aria-selected="false" tabindex="-1" data-pane="import">
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.25 5.75V4a1.5 1.5 0 0 1 1.5-1.5h5.5A1.5 1.5 0 0 1 13.75 4v8a1.5 1.5 0 0 1-1.5 1.5h-5.5a1.5 1.5 0 0 1-1.5-1.5v-.5"></path><path d="M5.25 5.25h8.5"></path><path d="M2 9.25h7M6.75 7.25 9 9.25l-2.25 2"></path></svg>
+            <span>Import &amp; Handover</span>
+          </button>
+          <button type="button" class="sh-tab" role="tab" id="tab-shortcuts" aria-controls="pane-shortcuts" aria-selected="false" tabindex="-1" data-pane="shortcuts">
+            <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3.5" width="12" height="9" rx="1.75"></rect><path d="M4.5 6.5h1M7.5 6.5h1M10.5 6.5h1M5 9.5h6"></path></svg>
+            <span>Shortcuts</span>
+          </button>
+          <button type="button" class="sh-tab" role="tab" id="tab-advanced" aria-controls="pane-advanced" aria-selected="false" tabindex="-1" data-pane="advanced">
+            <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.25" y="2.75" width="11.5" height="10.5" rx="2"></rect><path d="M5 6.25 7.25 8 5 9.75M8.5 9.75h2.75"></path></svg>
+            <span>Advanced</span>
+          </button>
+        </nav>
+
+        <div class="sh-rail-foot">
+          <span><kbd>↑</kbd><kbd>↓</kbd> Tabs</span>
+          <button class="foot-btn" type="button" data-close><kbd>Esc</kbd> Close</button>
+        </div>
+      </aside>
+
+      <main class="sh-main">
+        <header class="sh-bar">
+          <div class="sh-bar-text">
+            <h2 id="title">General</h2>
+            <p class="sh-bar-sub" id="sub">Startup, search, copying and reading.</p>
+          </div>
+          <div class="sh-bar-actions">
+            <span class="sh-save-pill" id="status" role="status" aria-live="polite">Saved locally</span>
+            <button class="icon-btn" type="button" data-close aria-label="Close Settings (Esc)" title="Close (Esc)">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"></path></svg>
+            </button>
+          </div>
+        </header>
+
+        <div class="sh-body" id="body">
+          <!-- 1. General -->
+          <section class="sh-pane" id="pane-general" role="tabpanel" aria-labelledby="tab-general" data-title="General" data-sub="Startup, search, copying and reading.">
+            <div class="sh-rows">
+              <div class="sh-row">
+                <span class="sh-lab" id="lab-startup">On startup</span>
+                <div class="sh-ctl">
+                  <div class="sh-seg" role="group" aria-labelledby="lab-startup" data-key="startup_behavior">
+                    <button type="button" data-value="restore" aria-pressed="false">Continue where you left off</button>
+                    <button type="button" data-value="start" aria-pressed="false">Open the start page</button>
+                  </div>
+                </div>
+              </div>
+              <div class="sh-row top">
+                <span class="sh-lab" id="lab-engine">Search engine</span>
+                <div class="stack">
+                  <div class="sh-seg" role="group" aria-labelledby="lab-engine" data-key="search_engine">
+                    <button type="button" data-value="google" aria-pressed="false">Google</button>
+                    <button type="button" data-value="duckduckgo" aria-pressed="false">DuckDuckGo</button>
+                    <button type="button" data-value="kagi" aria-pressed="false">Kagi</button>
+                    <button type="button" data-value="startpage" aria-pressed="false">Startpage</button>
+                    <button type="button" data-value="brave" aria-pressed="false">Brave</button>
+                  </div>
+                  <span class="sh-dim">Typing <code>ass browser</code> in the address field opens <span class="query num" id="engine-preview">https://www.google.com/search?q=ass+browser</span></span>
+                </div>
+              </div>
+              <div class="sh-row">
+                <span class="sh-lab" id="lab-clean">Copy Clean URL</span>
+                <div class="sh-ctl">
+                  <kbd class="key">⌘⇧C</kbd>
+                  <button class="switch" type="button" role="switch" aria-checked="false" aria-labelledby="lab-clean" data-key="copy_clean_url"><span class="switch-thumb"></span></button>
+                </div>
+              </div>
+              <div class="sh-row">
+                <span class="sh-lab" id="lab-md">Copy for AI</span>
+                <div class="sh-ctl">
+                  <kbd class="key">⌘⇧A</kbd>
+                  <button class="switch" type="button" role="switch" aria-checked="false" aria-labelledby="lab-md" data-key="copy_markdown"><span class="switch-thumb"></span></button>
+                </div>
+              </div>
+              <div class="sh-row">
+                <span class="sh-lab" id="lab-font">Reader font</span>
+                <div class="sh-ctl">
+                  <div class="sh-seg" role="group" aria-labelledby="lab-font" data-key="reader_font">
+                    <button type="button" data-value="serif" aria-pressed="false">Serif</button>
+                    <button type="button" data-value="sans" aria-pressed="false">Sans</button>
+                    <button type="button" data-value="mono" aria-pressed="false">Mono</button>
+                  </div>
+                </div>
+              </div>
+              <div class="sh-row">
+                <span class="sh-lab" id="lab-reader">Auto-clean reader</span>
+                <div class="sh-ctl">
+                  <span></span>
+                  <button class="switch" type="button" role="switch" aria-checked="false" aria-labelledby="lab-reader" data-key="reader_auto_clean"><span class="switch-thumb"></span></button>
+                </div>
+              </div>
+              <div class="sh-row">
+                <span class="sh-lab" id="lab-dl">Auto-clear dragged downloads</span>
+                <div class="sh-ctl">
+                  <span></span>
+                  <button class="switch" type="button" role="switch" aria-checked="false" aria-labelledby="lab-dl" data-key="download_drag_autoclear"><span class="switch-thumb"></span></button>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- 2. Appearance -->
+          <section class="sh-pane" id="pane-appearance" role="tabpanel" aria-labelledby="tab-appearance" data-title="Appearance" data-sub="Colors, dots and corners. The full studio is on the Theme page." hidden>
+            <div class="sh-rows">
+              <div class="sh-row top">
+                <span class="sh-lab" id="lab-preset">Theme</span>
+                <div class="stack">
+                  <div class="presets" role="group" aria-labelledby="lab-preset">
+                    <button class="preset" type="button" data-preset="system" aria-pressed="false"><span class="sw auto" aria-hidden="true"></span>System</button>
+                    <button class="preset" type="button" data-preset="ink" data-ink="#ffffff" data-ground="#000000" aria-pressed="false"><span class="sw" aria-hidden="true"></span>Ink</button>
+                    <button class="preset" type="button" data-preset="paper" data-ink="#000000" data-ground="#ffffff" aria-pressed="false"><span class="sw" aria-hidden="true"></span>Paper</button>
+                    <button class="preset" type="button" data-preset="blueprint" data-ink="#eef4ff" data-ground="#0a1628" aria-pressed="false"><span class="sw" aria-hidden="true"></span>Blueprint</button>
+                    <button class="preset" type="button" data-preset="signal" data-ink="#ff8a6a" data-ground="#09090b" aria-pressed="false"><span class="sw" aria-hidden="true"></span>Signal</button>
+                    <button class="preset" type="button" data-preset="moss" data-ink="#ddf3e4" data-ground="#0d1b14" aria-pressed="false"><span class="sw" aria-hidden="true"></span>Moss</button>
+                    <button class="preset" type="button" data-preset="warm-paper" data-ink="#1a1714" data-ground="#f5efe6" aria-pressed="false"><span class="sw" aria-hidden="true"></span>Warm Paper</button>
+                    <button class="preset" type="button" data-preset="graphite" data-ink="#f2f2f3" data-ground="#141416" aria-pressed="false"><span class="sw" aria-hidden="true"></span>Graphite</button>
+                    <button class="preset" type="button" data-preset="espresso" data-ink="#f5e9dc" data-ground="#17110d" aria-pressed="false"><span class="sw" aria-hidden="true"></span>Espresso</button>
+                    <button class="preset" type="button" data-preset="cobalt" data-ink="#0a1933" data-ground="#edf3ff" aria-pressed="false"><span class="sw" aria-hidden="true"></span>Cobalt</button>
+                    <button class="preset" type="button" data-preset="terminal" data-ink="#7cff9b" data-ground="#07110a" aria-pressed="false"><span class="sw" aria-hidden="true"></span>Terminal</button>
+                    <button class="preset" type="button" data-preset="plum" data-ink="#f7ebf9" data-ground="#180e1c" aria-pressed="false"><span class="sw" aria-hidden="true"></span>Plum</button>
+                  </div>
+                  <span class="sh-dim num" id="pair-note">Follows the system</span>
+                </div>
+              </div>
+              <div class="sh-row">
+                <label class="sh-lab" for="radius">Corner radius</label>
+                <div class="sh-ctl">
+                  <div class="range-field">
+                    <input class="sh-range" id="radius" type="range" min="0" max="16" step="1">
+                    <output class="range-out num" id="radius-out" for="radius">10 px</output>
+                  </div>
+                  <div class="radius-demo" aria-hidden="true"><span></span><span></span></div>
+                </div>
+              </div>
+              <div class="sh-row">
+                <span class="sh-lab">Start page artwork</span>
+                <div class="sh-ctl">
+                  <span class="art-badge" id="art-badge" role="status">ass Mark · Gentle</span>
+                  <a class="sh-btn" href="chrome://ass-theme/#start-page" data-open-page="theme">Customize in Theme <span aria-hidden="true">→</span></a>
+                </div>
+              </div>
+              <div class="sh-row">
+                <span class="sh-lab">Theme studio</span>
+                <div class="sh-ctl">
+                  <span class="sh-dim">Any ink and ground at 7.5 : 1 or more, dot pattern, shape and density.</span>
+                  <a class="sh-btn" href="chrome://ass-theme/" data-open-page="theme">Open Theme</a>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- 3. Tabs & Spaces -->
+          <section class="sh-pane" id="pane-tabs" role="tabpanel" aria-labelledby="tab-tabs" data-title="Tabs &amp; Spaces" data-sub="Where tabs sit, how they look and when they are put away." hidden>
+            <div class="sh-rows">
+              <div class="sh-row">
+                <span class="sh-lab" id="lab-layout">Tab layout</span>
+                <div class="sh-ctl">
+                  <div class="sh-seg" role="group" aria-labelledby="lab-layout" data-key="tab_layout">
+                    <button type="button" data-value="sidebar" aria-pressed="false">Vertical sidebar</button>
+                    <button type="button" data-value="top" aria-pressed="false">Tabs on top</button>
+                  </div>
+                </div>
+              </div>
+              <div class="sh-row">
+                <span class="sh-lab" id="lab-side">Sidebar position</span>
+                <div class="sh-ctl">
+                  <div class="sh-seg" role="group" aria-labelledby="lab-side" data-key="sidebar_side">
+                    <button type="button" data-value="left" aria-pressed="false">Left</button>
+                    <button type="button" data-value="right" aria-pressed="false">Right</button>
+                  </div>
+                </div>
+              </div>
+              <div class="sh-row">
+                <span class="sh-lab" id="lab-hover">Compact hover</span>
+                <div class="sh-ctl">
+                  <span></span>
+                  <button class="switch" type="button" role="switch" aria-checked="false" aria-labelledby="lab-hover" data-key="compact_hover"><span class="switch-thumb"></span></button>
+                </div>
+              </div>
+              <div class="sh-row">
+                <label class="sh-lab" for="sidebar-width">Sidebar width</label>
+                <div class="range-field">
+                  <input class="sh-range" id="sidebar-width" type="range" min="200" max="400" step="4" data-key="sidebar_width">
+                  <output class="range-out num" for="sidebar-width" data-out="sidebar_width">260 px</output>
+                </div>
+              </div>
+              <div class="sh-row">
+                <span class="sh-lab" id="lab-archive">Archive tabs after</span>
+                <div class="sh-ctl">
+                  <div class="sh-seg" role="group" aria-labelledby="lab-archive" data-key="auto_archive">
+                    <button type="button" data-value="12h" aria-pressed="false">12 hours</button>
+                    <button type="button" data-value="24h" aria-pressed="false">24 hours</button>
+                    <button type="button" data-value="never" aria-pressed="false">Never</button>
+                  </div>
+                </div>
+              </div>
+              <div class="sh-row">
+                <span class="sh-lab" id="lab-split">Split View edge drag</span>
+                <div class="sh-ctl">
+                  <span></span>
+                  <button class="switch" type="button" role="switch" aria-checked="false" aria-labelledby="lab-split" data-key="split_edge_drag"><span class="switch-thumb"></span></button>
+                </div>
+              </div>
+              <div class="sh-row">
+                <span class="sh-lab" id="lab-dup">Duplicate-tab shield</span>
+                <div class="sh-ctl">
+                  <span></span>
+                  <button class="switch" type="button" role="switch" aria-checked="false" aria-labelledby="lab-dup" data-key="duplicate_shield"><span class="switch-thumb"></span></button>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- 4. Profiles & Sync -->
+          <section class="sh-pane" id="pane-profiles" role="tabpanel" aria-labelledby="tab-profiles" data-title="Profiles &amp; Sync" data-sub="Sync through a server you run." hidden>
+            <div class="sh-rows">
+              <div class="sh-row top">
+                <label class="sh-lab" for="sync-url">Sync server</label>
+                <div class="stack">
+                  <input class="sh-input wide" id="sync-url" type="url" inputmode="url" spellcheck="false" autocomplete="off" placeholder="https://sync.example.com" data-key="sync_server_url" aria-describedby="sync-url-note">
+                  <span class="sh-dim" id="sync-url-note">An <code>https://</code> address, or <code>http://</code> on <code>127.0.0.1</code> or <code>localhost</code>.</span>
+                </div>
+              </div>
+              <div class="sh-row top">
+                <label class="sh-lab" for="device-name">Device name</label>
+                <div class="stack">
+                  <input class="sh-input wide" id="device-name" type="text" maxlength="64" spellcheck="false" autocomplete="off" data-key="sync_device_name" aria-describedby="device-note">
+                  <span class="sh-dim" id="device-note">1 to 64 characters.</span>
+                </div>
+              </div>
+              <div class="sh-row top">
+                <span class="sh-lab">Encryption</span>
+                <div class="sh-card">
+                  <span class="sh-lab">ChaCha20-Poly1305</span>
+                  <span class="sh-dim">The sync format encrypts with ChaCha20-Poly1305 (RFC 8439). Its key is derived from a passphrase with PBKDF2-HMAC-SHA256.</span>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- 5. Privacy & Shield -->
+          <section class="sh-pane" id="pane-privacy" role="tabpanel" aria-labelledby="tab-privacy" data-title="Privacy &amp; Shield" data-sub="Shield level, tracking parameters and clearing data." hidden>
+            <div class="sh-rows">
+              <div class="sh-row">
+                <span class="sh-lab" id="lab-shield">Privacy Shield</span>
+                <div class="sh-ctl">
+                  <div class="sh-seg" role="group" aria-labelledby="lab-shield" data-key="shield_level">
+                    <button type="button" data-value="standard" aria-pressed="false">Standard</button>
+                    <button type="button" data-value="strict" aria-pressed="false">Strict</button>
+                    <button type="button" data-value="off" aria-pressed="false">Off</button>
+                  </div>
+                </div>
+              </div>
+              <div class="sh-row">
+                <span class="sh-lab" id="lab-strip">Strip tracking parameters</span>
+                <div class="sh-ctl">
+                  <span class="sh-dim"><code>utm_*</code>, <code>fbclid</code>, <code>gclid</code></span>
+                  <button class="switch" type="button" role="switch" aria-checked="false" aria-labelledby="lab-strip" data-key="strip_tracking_params"><span class="switch-thumb"></span></button>
+                </div>
+              </div>
+              <div class="sh-row">
+                <span class="sh-lab" id="lab-private">Strict Shield in private windows</span>
+                <div class="sh-ctl">
+                  <span></span>
+                  <button class="switch" type="button" role="switch" aria-checked="false" aria-labelledby="lab-private" data-key="private_strict_shield"><span class="switch-thumb"></span></button>
+                </div>
+              </div>
+              <div class="sh-row top">
+                <span class="sh-lab">Clear browsing data</span>
+                <div class="stack">
+                  <fieldset class="checks">
+                    <legend class="sr">Data to clear</legend>
+                    <label class="check"><input type="checkbox" data-clear="cache" checked><span>Cached images and files</span></label>
+                    <label class="check"><input type="checkbox" data-clear="cookies" checked><span>Cookies and site data</span></label>
+                    <label class="check"><input type="checkbox" data-clear="history"><span>Browsing history</span></label>
+                  </fieldset>
+                  <div class="clear-actions" id="clear-idle">
+                    <button class="sh-btn" id="clear-ask" type="button">Clear data…</button>
+                    <span class="sh-dim">From all time. Signs you out of most sites if cookies are chosen.</span>
+                  </div>
+                  <div class="sh-card confirm" id="clear-confirm" hidden>
+                    <span class="sh-lab" id="clear-question">Clear the selected data from all time?</span>
+                    <div class="clear-actions">
+                      <button class="sh-btn" id="clear-cancel" type="button">Cancel</button>
+                      <button class="sh-btn solid" id="clear-go" type="button">Clear</button>
+                    </div>
+                  </div>
+                  <span class="sh-dim" id="clear-result" role="status" aria-live="polite"></span>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- 6. AI Agents -->
+          <section class="sh-pane" id="pane-agents" role="tabpanel" aria-labelledby="tab-agents" data-title="AI Agents" data-sub="Off unless you turn it on. Every connection asks you first." hidden>
+            <div class="sh-rows">
+              <div class="sh-row">
+                <span class="sh-lab" id="lab-agent">Allow local agents</span>
+                <div class="sh-ctl">
+                  <span class="sh-dim">Opens <code>agent.sock</code> in your profile, readable by your user only (mode 0600). No network port.</span>
+                  <button class="switch" type="button" role="switch" aria-checked="false" aria-labelledby="lab-agent" data-key="agent_enabled"><span class="switch-thumb"></span></button>
+                </div>
+              </div>
+              <div class="sh-row top">
+                <span class="sh-lab" id="lab-scope">Agents may use</span>
+                <div class="stack">
+                  <div class="sh-seg" role="group" aria-labelledby="lab-scope" data-key="agent_scope">
+                    <button type="button" data-value="this_tab" aria-pressed="false">One tab</button>
+                    <button type="button" data-value="localhost" aria-pressed="false">Local sites only</button>
+                    <button type="button" data-value="full_session" aria-pressed="false">Any website</button>
+                  </div>
+                  <span class="sh-dim" id="scope-note"></span>
+                </div>
+              </div>
+              <div class="sh-row">
+                <span class="sh-lab">Connected</span>
+                <div class="sh-ctl">
+                  <span class="sh-dim num" id="clients-summary">No agent is connected.</span>
+                  <button class="sh-btn" id="stop-all" type="button" disabled>Stop all agents</button>
+                </div>
+              </div>
+              <div class="sh-row">
+                <span class="sh-lab">Set up an agent</span>
+                <div class="sh-ctl">
+                  <span class="sh-dim">Client setup, permissions and the activity log.</span>
+                  <a class="sh-btn solid" href="chrome://ass-agents/" data-open-page="agents">Open AI Agents</a>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- 7. Import & Handover -->
+          <section class="sh-pane" id="pane-import" role="tabpanel" aria-labelledby="tab-import" data-title="Import &amp; Handover" data-sub="Bring your data from another browser, or take it with you." hidden>
+            <div class="sh-rows">
+              <div class="sh-row">
+                <span class="sh-lab" id="lab-source">Source browser</span>
+                <div class="sh-import-browsers" role="group" aria-labelledby="lab-source">
+                  <button class="sh-import-btn" type="button" data-source="chrome" aria-pressed="false" title="Checking…" disabled><img class="sh-import-ico" src="../icons/chrome.svg" alt="" width="18" height="18"><span class="pill-name">Chrome</span></button>
+                  <button class="sh-import-btn" type="button" data-source="safari" aria-pressed="false" title="Checking…" disabled><img class="sh-import-ico" src="../icons/safari.svg" alt="" width="18" height="18"><span class="pill-name">Safari</span></button>
+                  <button class="sh-import-btn" type="button" data-source="dia" aria-pressed="false" title="Checking…" disabled><img class="sh-import-ico" src="../icons/dia.svg" alt="" width="18" height="18"><span class="pill-name">Dia</span></button>
+                  <button class="sh-import-btn" type="button" data-source="arc" aria-pressed="false" title="Checking…" disabled><img class="sh-import-ico" src="../icons/arc.svg" alt="" width="18" height="18"><span class="pill-name">Arc</span></button>
+                  <button class="sh-import-btn" type="button" data-source="zen" aria-pressed="false" title="Checking…" disabled><img class="sh-import-ico" src="../icons/zen.svg" alt="" width="18" height="18"><span class="pill-name">Zen</span></button>
+                </div>
+              </div>
+              <div class="sh-row">
+                <span class="sh-lab">Migration wizard</span>
+                <div class="sh-ctl">
+                  <span class="sh-dim" id="import-hint">Checking which browsers are on this Mac…</span>
+                  <button class="sh-btn solid" id="import-go" type="button" disabled>Import</button>
+                </div>
+              </div>
+              <div class="sh-row">
+                <span class="sh-lab">Portable bundle</span>
+                <div class="sh-ctl">
+                  <span class="sh-dim">An <code>ass_bundle</code>, to move to another Mac or browser.</span>
+                  <div class="btn-pair">
+                    <button class="sh-btn" id="bundle-import" type="button">Import bundle</button>
+                    <button class="sh-btn" id="bundle-export" type="button">Export</button>
+                  </div>
+                </div>
+              </div>
+              <div class="sh-row">
+                <span class="sh-lab">Result</span>
+                <span class="sh-dim" id="import-result" role="status" aria-live="polite">Nothing imported or exported yet.</span>
+              </div>
+            </div>
+          </section>
+
+          <!-- 8. Shortcuts -->
+          <section class="sh-pane" id="pane-shortcuts" role="tabpanel" aria-labelledby="tab-shortcuts" data-title="Shortcuts" data-sub="Keyboard shortcuts in ass." hidden>
+            <div class="kbd-grid">
+              <div class="sh-kbd-row"><span>Show or hide the sidebar</span><kbd class="key">⌘S</kbd></div>
+              <div class="sh-kbd-row"><span>Command bar</span><kbd class="key">⌘K</kbd></div>
+              <div class="sh-kbd-row"><span>Go to the address field</span><kbd class="key">⌘L</kbd></div>
+              <div class="sh-kbd-row"><span>New tab</span><kbd class="key">⌘T</kbd></div>
+              <div class="sh-kbd-row"><span>Close tab</span><kbd class="key">⌘W</kbd></div>
+              <div class="sh-kbd-row"><span>Settings</span><kbd class="key">⌘,</kbd></div>
+              <div class="sh-kbd-row"><span>Copy Clean URL</span><kbd class="key">⌘⇧C</kbd></div>
+              <div class="sh-kbd-row"><span>Copy for AI</span><kbd class="key">⌘⇧A</kbd></div>
+              <div class="sh-kbd-row"><span>Peek at a link</span><kbd class="key">⌥ Click</kbd></div>
+              <div class="sh-kbd-row"><span>Switch to Space 1 to 9</span><kbd class="key">⌃1 – ⌃9</kbd></div>
+            </div>
+            <div class="sh-rows spaced">
+              <div class="sh-row">
+                <span class="sh-lab" id="lab-sc-side">⌘S for the sidebar</span>
+                <div class="sh-ctl">
+                  <span></span>
+                  <button class="switch" type="button" role="switch" aria-checked="false" aria-labelledby="lab-sc-side" data-key="shortcut_sidebar"><span class="switch-thumb"></span></button>
+                </div>
+              </div>
+              <div class="sh-row">
+                <span class="sh-lab" id="lab-sc-cmd">⌘K for the command bar</span>
+                <div class="sh-ctl">
+                  <span></span>
+                  <button class="switch" type="button" role="switch" aria-checked="false" aria-labelledby="lab-sc-cmd" data-key="shortcut_command_bar"><span class="switch-thumb"></span></button>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- 9. Advanced -->
+          <section class="sh-pane" id="pane-advanced" role="tabpanel" aria-labelledby="tab-advanced" data-title="Advanced" data-sub="Memory, previews and what this build is." hidden>
+            <div class="sh-rows">
+              <div class="sh-row top">
+                <span class="sh-lab" id="lab-sleep">Sleeping tabs</span>
+                <div class="stack">
+                  <div class="sh-seg" role="group" aria-labelledby="lab-sleep" data-key="sleep_policy">
+                    <button type="button" data-value="aggressive" aria-pressed="false">Save most memory</button>
+                    <button type="button" data-value="balanced" aria-pressed="false">Balanced</button>
+                    <button type="button" data-value="conservative" aria-pressed="false">Keep tabs awake</button>
+                  </div>
+                </div>
+              </div>
+              <div class="sh-row">
+                <span class="sh-lab" id="lab-ram">RAM Inspector</span>
+                <div class="sh-ctl">
+                  <span></span>
+                  <button class="switch" type="button" role="switch" aria-checked="false" aria-labelledby="lab-ram" data-key="ram_inspector"><span class="switch-thumb"></span></button>
+                </div>
+              </div>
+              <div class="sh-row">
+                <span class="sh-lab" id="lab-peek">Link Peek</span>
+                <div class="sh-ctl">
+                  <kbd class="key">⌥ Click</kbd>
+                  <button class="switch" type="button" role="switch" aria-checked="false" aria-labelledby="lab-peek" data-key="peek_enabled"><span class="switch-thumb"></span></button>
+                </div>
+              </div>
+              <div class="sh-row">
+                <span class="sh-lab">About this build</span>
+                <span class="sh-dim num" id="build-info">ass</span>
+              </div>
+            </div>
+          </section>
+        </div>
+      </main>
+      </div>
+    </div>
+  </body>
+</html>

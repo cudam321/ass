@@ -1,0 +1,162 @@
+// Copyright 2026 Ass Browser Authors. Use of this source code is governed by a
+// BSD-3-Clause license that can be found in the LICENSE file.
+
+#ifndef CHROME_BROWSER_ASS_WEBUI_ASS_WEBUI_COMMON_H_
+#define CHROME_BROWSER_ASS_WEBUI_ASS_WEBUI_COMMON_H_
+
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+#include "base/functional/callback.h"
+#include "base/memory/raw_ptr.h"
+#include "base/supports_user_data.h"
+#include "base/values.h"
+#include "third_party/skia/include/core/SkColor.h"
+
+class BrowserWindowInterface;
+class GURL;
+class Profile;
+
+namespace content {
+class WebContents;
+}
+
+namespace history {
+class QueryResults;
+}
+
+namespace ass_webui {
+
+inline constexpr char kPrefSidebarCollapsed[] = "ass.sidebar.collapsed";
+
+extern const void* const kChromeBindingUserDataKey;
+
+struct ChromeBindingUserData : public base::SupportsUserData::Data {
+  explicit ChromeBindingUserData(BrowserWindowInterface* b);
+  ~ChromeBindingUserData() override;
+
+  raw_ptr<BrowserWindowInterface> browser = nullptr;
+  base::RepeatingClosure push_state_cb;
+  base::RepeatingClosure close_cmdk_cb;
+  base::RepeatingClosure close_modal_cb;
+  base::RepeatingClosure close_popover_cb;
+  base::RepeatingCallback<void(int, int)> resize_popover_cb;
+  base::RepeatingCallback<void(const std::string&, bool)> open_cmdk_cb;
+  base::RepeatingCallback<void(const std::string&)> toast_cb;
+  base::RepeatingCallback<void(std::optional<SkColor>)> chrome_blend_cb;
+  base::RepeatingCallback<void(const std::string&, double, double)>
+      library_swipe_cb;
+  base::RepeatingCallback<void(const std::string&)> library_mode_cb;
+  base::RepeatingCallback<void(const base::DictValue&)> wheel_phase_cb;
+  base::RepeatingCallback<void(const std::string&)> library_show_cb;
+  std::string chrome_mode_override;
+};
+
+using OpenModalCallback =
+    base::RepeatingCallback<void(const std::string&, const std::string&)>;
+using OpenPopoverCallback = base::RepeatingCallback<
+    void(const std::string&, const std::string&, int, int)>;
+using OpenPeekCallback = base::RepeatingCallback<void(const GURL&)>;
+
+std::unordered_map<BrowserWindowInterface*, OpenModalCallback>&
+ModalCallbacks();
+std::unordered_map<BrowserWindowInterface*, OpenPopoverCallback>&
+PopoverCallbacks();
+std::unordered_map<BrowserWindowInterface*, OpenPeekCallback>& PeekCallbacks();
+
+bool IsSupportedStartupBehavior(std::string_view s);
+bool IsSupportedReaderFont(std::string_view f);
+bool IsSupportedTabLayout(std::string_view l);
+bool IsSupportedAutoArchive(std::string_view a);
+bool IsSupportedShieldLevel(std::string_view s);
+bool IsSupportedSleepPolicy(std::string_view p);
+bool IsSupportedAgentScope(std::string_view scope);
+bool IsSupportedSearchEngine(std::string_view e);
+bool IsSupportedImportSource(std::string_view s);
+bool IsSupportedArtStyle(std::string_view s);
+bool IsSupportedArtMotion(std::string_view s);
+bool IsSupportedSidebarSide(std::string_view s);
+
+bool ValidateSyncServerUrl(std::string_view raw, std::string* canonical_out);
+std::string_view StripQueryAndFragment(std::string_view path);
+std::string SanitizeChromeText(std::string_view raw, size_t max_bytes);
+std::string FormatTimestampMsIso8601(double ts_ms);
+
+bool IsAssBlankStartUrl(const GURL& url);
+bool IsLockedAssUiUrl(const GURL& url);
+GURL ResolveNavigationUrl(std::string_view raw, Profile* profile);
+std::string CleanTrackingUrl(const GURL& url);
+
+struct AssSearchCandidate {
+  std::string id;
+  std::string kind;
+  std::string title;
+  std::string url;
+  std::string host;
+  std::string space_id;
+  int tab_index = -1;
+  bool pinned = false;
+  bool active = false;
+  std::optional<uint64_t> age_secs;
+  uint32_t visit_count = 0;
+};
+
+struct AssRankedSearchItem {
+  AssSearchCandidate candidate;
+  double score = 0.0;
+  std::vector<std::pair<int, int>> match_ranges;
+};
+
+std::vector<AssRankedSearchItem> RankSearchCandidatesWithRust(
+    std::string_view query,
+    const std::vector<AssSearchCandidate>& candidates,
+    std::string_view active_space,
+    size_t limit);
+std::optional<std::string> ResolveBangWithRust(std::string_view query);
+
+// Collects open tabs (optionally across all Spaces), dormant pins, Spaces, and
+// BookmarkModel nodes (up to 2500) as Rust search candidates.
+void GatherSearchCandidatesFromBrowser(
+    BrowserWindowInterface* browser,
+    Profile* profile,
+    bool include_all_spaces,
+    std::string_view active_space,
+    std::vector<AssSearchCandidate>* out_candidates);
+
+// Appends history QueryResults, runs `RankSearchCandidatesWithRust`, and builds
+// ranked `bookmarks`, `history`, `openTabs`, `results`, and optional `bang`.
+base::DictValue BuildRankedQueryPayload(
+    std::string_view query,
+    std::string_view active_space,
+    std::vector<AssSearchCandidate> candidates,
+    const history::QueryResults* history_results,
+    size_t max_bookmarks,
+    size_t max_history,
+    size_t max_tabs);
+
+// Encodes the highest-resolution representation (2x / 32px+ when available) from
+// the tab's active favicon as a PNG data URI for crisp Retina display.
+std::string EncodeFaviconDataUrl(content::WebContents* wc);
+
+// Returns a `chrome://favicon2/?size=32&scaleFactor=2x&pageUrl=...` URL for
+// standard profiles, or empty string for internal/off-the-record URLs.
+std::string BuildFavicon2Url(const Profile* profile, const GURL& page_url);
+
+BrowserWindowInterface* ResolveOwningBrowserForWebContents(
+    Profile* profile,
+    content::WebContents* wc);
+void DismissModalIfBound(content::WebContents* wc);
+
+// Shared snapshot & system helpers used across Pages and Welcome/Settings.
+base::ListValue ReadAgentAuditTail(const Profile* profile);
+base::DictValue DetectInstalledBrowsers();
+base::DictValue BuildSettingsSnapshot(Profile* profile);
+
+}  // namespace ass_webui
+
+#endif  // CHROME_BROWSER_ASS_WEBUI_ASS_WEBUI_COMMON_H_

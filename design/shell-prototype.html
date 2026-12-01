@@ -1,4 +1,4 @@
-<title>Ass Shell Prototype</title>
+<title>ass Shell Prototype</title>
 
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@600&display=swap">
 <style>
@@ -233,7 +233,7 @@ input[type="range"] { flex: 1; min-width: 120px; max-width: 280px; height: 36px;
     <nav class="tabs" aria-label="Tabs">
       <p class="group">Pinned</p>
       <a class="tab" href="#theme" data-view="theme"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.25"></circle><path d="M8 2.75a5.25 5.25 0 0 0 0 10.5z" fill="currentColor" stroke="none"></path></svg><span>Theme</span></a>
-      <a class="tab" href="#about" data-view="about"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.25"></circle><path d="M8 7.6v2.9"></path><path d="M8 5.4h.01"></path></svg><span>About Ass</span></a>
+      <a class="tab" href="#about" data-view="about"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.25"></circle><path d="M8 7.6v2.9"></path><path d="M8 5.4h.01"></path></svg><span>About ass</span></a>
       <p class="group">Today</p>
       <a class="tab" href="#agent" data-view="agent"><canvas id="tab-orb" aria-hidden="true"></canvas><span>Flight search</span><em class="tag" id="agent-tag">Agent</em></a>
       <a class="tab" href="#start" data-view="start"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.5v9M3.5 8h9"></path></svg><span>New tab</span></a>
@@ -285,9 +285,9 @@ input[type="range"] { flex: 1; min-width: 120px; max-width: 280px; height: 36px;
     <section class="view" id="view-about" hidden>
       <div class="doc">
         <div class="lockup">
-          <canvas class="app-icon" id="icon-main" role="img" aria-label="The Ass app icon: a round top over two lobes and a cleft, drawn in dots"></canvas>
+          <canvas class="app-icon" id="icon-main" role="img" aria-label="The ass app icon: a round top over two lobes and a cleft, drawn in dots"></canvas>
           <div>
-            <h1 class="wordmark">Ass</h1>
+            <h1 class="wordmark">ass</h1>
             <p class="lede">A browser. Chromium engine, Rust shell, open source.</p>
           </div>
         </div>
@@ -553,7 +553,7 @@ input[type="range"] { flex: 1; min-width: 120px; max-width: 280px; height: 36px;
   const VIEWS = {
     start: { url: 'ass://start', name: 'New tab' },
     theme: { url: 'ass://theme', name: 'Theme' },
-    about: { url: 'ass://about', name: 'About Ass' },
+    about: { url: 'ass://about', name: 'About ass' },
     agent: { url: 'google.com/travel/flights', name: 'Flight search' },
   };
   let view = 'start';
@@ -716,7 +716,7 @@ input[type="range"] { flex: 1; min-width: 120px; max-width: 280px; height: 36px;
   const COMMANDS = [
     { label: 'New tab', hint: 'ass://start', run: () => go('start') },
     { label: 'Theme', hint: 'ass://theme', run: () => go('theme') },
-    { label: 'About Ass', hint: 'ass://about', run: () => go('about') },
+    { label: 'About ass', hint: 'ass://about', run: () => go('about') },
     { label: 'Flight search', hint: 'Tab used by an agent', run: () => go('agent') },
     { label: 'Swap ink and ground', hint: 'Theme', run: () => setPair(C.ground, C.ink) },
     { label: 'Use black', hint: 'Theme', run: () => setPair('#ffffff', '#000000') },

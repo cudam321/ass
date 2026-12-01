@@ -1,79 +1,73 @@
-# Ass
+# ass
 
-A web browser for macOS. Chromium draws the pages. A small Rust program around it is the browser itself: the window, the tabs, the address field and the profile.
+An open-source, self-hostable browser for macOS, built directly on Chromium 156 (`156.0.8078.100`, revision `46876a0c2df3492ed67a8846950ba6d37170b58c`) and Rust.
 
-## Status
+**Status:** Under active development on Apple Silicon macOS. Test builds always run isolated (`ASS_TEST_WINDOW=invisible`, temporary `--user-data-dir`, `--use-mock-keychain`) and keep Chromium's renderer, GPU, network, and storage sandboxes enabled.
 
-Early. It runs and it loads the web, and nobody has used it for a full day yet. Do not move your banking into it.
+---
 
-We build and test it on one machine, an Apple-silicon Mac on macOS 27.2, and on nothing else so far.
+## Architecture Overview
 
-## What works
+ass patches Chromium 156 directly and compiles native C++, Objective-C++, and Rust subsystems into `ass.app`:
 
-- Tabs in a sidebar, up to 500. A popup opens as a tab.
-- An address field that takes an address or a search. Back and forward work, and so does reload.
-- Cookies survive a restart.
-- Every helper process runs inside the macOS sandbox: renderer, GPU, network, storage. The smoke test checks each one.
+- **Chromium Integration & Branding** (`chromium/patches/wire_chromium.py`, `chromium/args.gn`, `chromium/sign-mac.sh`):
+  - De-bloated Apple Silicon macOS build (`dev.ass.browser`), lowercase `ass` user-facing strings across menubar and Chromium string tables, Chrome Web Store extension support, and suppression of Google-branded startup/PDF/default-browser prompts.
+- **Native Shell Chrome & Full-Browser Views** (`chromium/patches/ass_sidebar/`):
+  - `AssSidebarView` hosts the monochrome sidebar (`chrome://ass-chrome/`) with collapsible/top/compact modes and Link Peek (`AssPeekWidget`), rounded floating Command Bar (`AssCommandBarWidget`), Modal host (`AssModalWidget`), Popover (`AssPopoverWidget`), and Full-Browser Library takeover (`AssLibraryView`).
+- **WebUI Controllers & Stores** (`chromium/patches/ass_webui/`):
+  - `AssWebUIController`, `AssChromeMessageHandler`, `AssWebUIMessageHandler`, `AssSpacesStore` (Spaces, Profiles, persistent dormant pinned tabs in `ass.tabs.pinned`), `AssThemeManager`, and profile importer (`AssImporter`).
+- **Unified WebUI Package** (`webui/` & `design/tokens.css`):
+  - Strict two-color monochrome token system (`--ink` + `--ground` with 7.5:1 contrast floor), shared halftone dot-art engine (`webui/dot-art.js`), and pages for Start, Theme, Settings, Agents, Welcome, About, Chrome Sidebar, Command Bar, Extensions, History, Downloads, Full-Browser Library, and Popovers under strict CSP (`trusted-types 'none'`, zero inline scripts/styles).
+- **Modular Rust Crates** (`crates/`):
+  - `crates/ass-agent`: In-process JSON-RPC 2.0 MCP agent core, accessibility tree snapshotter, password/payment/picker guards, Unix domain socket server (`agent.sock`), and `0600` JSONL audit logger.
+  - `crates/ass-mcp`: Standalone MCP stdio bridge (`ass_mcp`) for coding agents and desktop MCP clients.
+  - `crates/ass-perf`: Tab-sleeping governor, command-line switch allowlist, bang resolution, clean-URL formatting, and Space routing rules.
+  - `crates/ass-sync`: Self-hostable encrypted sync core, Spaces/Profiles state merge (LWW), vault envelope, and standalone sync server (`deploy/`).
 
-## What does not
+---
 
-- MP4 video. The Chromium inside has no H.264 and no AAC, so most video sites will not play. VP9 and AV1 do.
-- The app cancels every download. It refuses camera and microphone requests, and any other permission request, without showing a prompt.
-- A page's pop-up dialogs (`alert`, `confirm`, `prompt`) are answered without being shown, and a site that asks for a browser password gets its own 401 page. Showing those dialogs crashed the app when their tab closed, so for now there are none.
-- No passkeys or security keys. Extensions load only from the command line and have no buttons. Nothing checks a page against a phishing or malware list.
-- After a quit the tabs are gone. They have no icons either.
-- Only a new CEF build moves the Chromium inside forward. On 2026-11-23 it was one Chrome security update behind.
-- The bundler signs each build ad hoc, so after every build macOS asks again for the keychain item that holds the cookie key. Nobody has run the code that handles that prompt against a real keychain.
-- Chromium's own command-line switches still work, `--no-sandbox` and `--remote-debugging-port` among them, because we have no policy for them yet.
-- Under heavy load a quit can take 12 seconds and end with exit code 2.
+## Building & Installing (macOS arm64)
 
-That is the short version. `docs/ARCHITECTURE.md` lists 26 known issues, each with its cause where we know it.
+1. **Bootstrap Chromium 156** on an APFS SSD volume:
+   ```sh
+   chromium/bootstrap.sh /Volumes/<SSD>/ass-chromium
+   ```
+2. **Apply ass C++/Obj-C++/Rust patches** into Chromium `src/`:
+   ```sh
+   chromium/patches/apply.sh /Volumes/<SSD>/ass-chromium/chromium/src
+   ```
+3. **Compile Release bundle, re-sign, and install:**
+   ```sh
+   PATH="/Volumes/<SSD>/ass-chromium/depot_tools:$PATH" autoninja -C /Volumes/<SSD>/ass-chromium/chromium/src/out/Release chrome
+   chromium/sign-mac.sh /Volumes/<SSD>/ass-chromium/chromium/src/out/Release/ass.app
+   ASS_INSTALL_SRC=/Volumes/<SSD>/ass-chromium/chromium/src/out/Release/ass.app ./scripts/install.sh
+   ```
+4. **Build the MCP stdio bridge (`target/release/ass_mcp`):**
+   ```sh
+   cargo build --release --locked --bin ass_mcp
+   ```
 
-## Build
+---
 
-You need Rust (`rust-toolchain.toml` pins the version we build with, 1.96.0) and two build tools, `cmake` and `ninja`. Xcode is not needed.
+## Verification
 
-```
-cargo run --bin bundle                # target/debug/app.noindex/Ass.app
-cargo run --bin bundle -- --release   # target/release/app.noindex/Ass.app
-```
+Run the repository verification suite (Rust formatting/clippy/tests across all four crates, shell/Python/JSON/JS syntax checks, WebUI token & CSP checks, `apply.sh --dry-run`, and offline script tests):
 
-The first build downloads CEF, the packaged Chromium, into `.cef/`: about 470 MB. Nothing of ours pins that download yet. It is checked against a hash that comes from the same server (known issue 13).
-
-To try the app without touching a real profile or your keychain, give it a new, empty profile folder. The folder must exist before the app starts:
-
-```
-P="$(mktemp -d)" && ASS_PROFILE_DIR="$P" target/debug/app.noindex/Ass.app/Contents/MacOS/Ass --use-mock-keychain
-```
-
-`--use-mock-keychain` encrypts that profile's cookies with a fixed test key, so do not sign in to accounts you care about. Remove the folder afterwards with `rm -rf "$P"`.
-
-## Test
-
-```
-cargo fmt --check && cargo clippy --bins -- -D warnings && cargo test
-scripts/smoke.sh
-```
-
-`scripts/smoke.sh` runs the app in an invisible window, off your screen and your keyboard, and makes 22 checks. Two longer tests work the same way:
-
-```
-scripts/quit-stall-test.sh
-scripts/leftover-test.sh
+```sh
+./scripts/verify-all.sh
 ```
 
-The tab test and the shell channel test are not published yet (known issue 15 in `docs/ARCHITECTURE.md`).
+Run standalone WebUI token, contrast, and CSP checks:
 
-All three need Python 3 and `swiftc` from Apple's Command Line Tools.
+```sh
+python3 -I -B scripts/check-webui-tokens.py
+```
 
-## Where things are
+---
 
-`docs/ARCHITECTURE.md` is the technical record: the processes, a map of every file, each decision with its reason, and what was verified by running as opposed to only read. For the look, read `docs/DESIGN.md`, or open `design/shell-prototype.html`, which is the design as one working page.
+## Documentation & License
 
-## Security
-
-Report a security problem in private, through "Report a vulnerability" on this repository's Security tab. Please do not open a public issue for one.
-
-## License
-
-BSD 3-Clause, see `LICENSE`. Chromium and CEF come under their own licenses.
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — module map, Chromium patch points, process/sandbox model, and security boundaries.
+- [docs/DESIGN.md](docs/DESIGN.md) — monochrome token architecture, dot-art geometry, turned mark spec, and UI rules.
+- [docs/SELF_HOSTING.md](docs/SELF_HOSTING.md) and [deploy/](deploy/) — self-hosted encrypted sync setup.
+- **License:** BSD 3-Clause (`LICENSE`). Chromium components remain under their respective upstream licenses.

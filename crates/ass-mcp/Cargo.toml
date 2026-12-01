@@ -1,0 +1,13 @@
+[package]
+name = "ass-mcp"
+version = "0.1.0"
+edition = "2024"
+license = "BSD-3-Clause"
+publish = false
+
+[[bin]]
+name = "ass_mcp"
+path = "src/main.rs"
+
+[dependencies]
+libc = "=0.2.191"

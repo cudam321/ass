@@ -1,0 +1,80 @@
+/* ass — Canonical Design Tokens (Single Source of Truth)
+ *
+ * Two-color monochrome-first model (`--ink` + `--ground`).
+ * Every surface, border, hover, active, muted text, and shadow is mixed from
+ * those two colors. Zero third color stored anywhere (docs/DESIGN.md).
+ *
+ * Shared across shell, start, command bar, find bar, theme page, and the
+ * native Chromium WebUI (`chrome://resources/ass/tokens.css`).
+ */
+
+:root {
+  --ink: #000000;
+  --ground: #ffffff;
+  --radius: 10px;
+
+  --chrome: color-mix(in srgb, var(--ink) 5%, var(--ground));
+  --page: var(--ground);
+  --raised: var(--ground);
+  --hover: color-mix(in srgb, var(--ink) 6%, transparent);
+  --active: color-mix(in srgb, var(--ink) 10%, transparent);
+  --line: color-mix(in srgb, var(--ink) 12%, transparent);
+  --muted: color-mix(in srgb, var(--ink) var(--muted-share, 60%), var(--ground));
+  --tint: color-mix(in srgb, var(--ink) 18%, transparent);
+  --elev:
+    0 0 0 1px color-mix(in srgb, var(--ink) 7%, transparent),
+    0 1px 2px -1px color-mix(in srgb, var(--ink) 8%, transparent),
+    0 2px 6px color-mix(in srgb, var(--ink) 5%, transparent);
+  --pop:
+    0 0 0 1px color-mix(in srgb, var(--ink) 9%, transparent),
+    0 10px 28px -10px color-mix(in srgb, var(--ink) 22%, transparent);
+  --pop-ring: color-mix(in srgb, var(--ink) 9%, transparent);
+
+  --font-ui: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+  --swap: cubic-bezier(0.2, 0, 0, 1);
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --dur-fast: 120ms;
+  --dur-med: 180ms;
+  --dur-exit: 140ms;
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ink: #ffffff;
+    --ground: #000000;
+    --chrome: var(--ground);
+    --page: color-mix(in srgb, var(--ink) 6%, var(--ground));
+    --raised: color-mix(in srgb, var(--ink) 11%, var(--ground));
+    --elev: 0 0 0 1px color-mix(in srgb, var(--ink) 9%, transparent);
+    --pop: 0 0 0 1px color-mix(in srgb, var(--ink) 15%, transparent);
+    --pop-ring: color-mix(in srgb, var(--ink) 15%, transparent);
+    color-scheme: dark;
+  }
+}
+
+/* Explicit custom theme pair (set by theme_ui/apply.js or Chromium WebUI). */
+:root[data-tone="light"] {
+  --chrome: color-mix(in srgb, var(--ink) 5%, var(--ground));
+  --page: var(--ground);
+  --raised: var(--ground);
+  --elev:
+    0 0 0 1px color-mix(in srgb, var(--ink) 7%, transparent),
+    0 1px 2px -1px color-mix(in srgb, var(--ink) 8%, transparent),
+    0 2px 6px color-mix(in srgb, var(--ink) 5%, transparent);
+  --pop:
+    0 0 0 1px color-mix(in srgb, var(--ink) 9%, transparent),
+    0 10px 28px -10px color-mix(in srgb, var(--ink) 22%, transparent);
+  --pop-ring: color-mix(in srgb, var(--ink) 9%, transparent);
+  color-scheme: light;
+}
+
+:root[data-tone="dark"] {
+  --chrome: var(--ground);
+  --page: color-mix(in srgb, var(--ink) 6%, var(--ground));
+  --raised: color-mix(in srgb, var(--ink) 11%, var(--ground));
+  --elev: 0 0 0 1px color-mix(in srgb, var(--ink) 9%, transparent);
+  --pop: 0 0 0 1px color-mix(in srgb, var(--ink) 15%, transparent);
+  --pop-ring: color-mix(in srgb, var(--ink) 15%, transparent);
+  color-scheme: dark;
+}

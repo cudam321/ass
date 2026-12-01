@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light dark">
+    <title>AI Agents</title>
+    <link rel="stylesheet" href="../tokens.css">
+    <link rel="stylesheet" href="agents.css">
+    <script src="../apply.js"></script>
+    <script type="module" src="agents.js"></script>
+  </head>
+  <body>
+    <div class="sh-frame" role="dialog" aria-labelledby="ag-title">
+      <div class="sh-surface">
+      <header class="sh-bar">
+        <div class="ag-bar-id">
+          <span class="ag-bar-ico" aria-hidden="true">
+            <svg viewBox="0 0 16 16"><path d="M8 2.2l1.35 3.45L12.8 7l-3.45 1.35L8 11.8l-1.35-3.45L3.2 7l3.45-1.35Z"></path><circle class="ai-dot" cx="12.5" cy="3.5" r="1"></circle></svg>
+          </span>
+          <h1 id="ag-title">AI Agents</h1>
+          <span class="ag-status-pill" id="socket-pill" data-state="off" role="status" aria-live="polite">
+            <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="7.2" width="9" height="6.2" rx="1.4"></rect><path d="M5.5 7.2V5.3a2.5 2.5 0 0 1 5 0v1.9"></path></svg>
+            <span id="socket-label">Socket off</span>
+          </span>
+        </div>
+        <div class="sh-bar-actions">
+          <span class="sh-save-pill" id="status" role="status" aria-live="polite" hidden></span>
+          <span class="ag-optin-label">
+            <span id="lab-master">0600 Opt-in</span>
+            <button class="switch" id="master" type="button" role="switch" aria-checked="false" aria-labelledby="lab-master" title="Allow local agents"><span class="switch-thumb"></span></button>
+          </span>
+          <button class="sh-btn solid" id="stop-all" type="button" disabled>Stop All</button>
+          <button class="icon-btn" type="button" data-close aria-label="Close AI Agents (Esc)" title="Close (Esc)">
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"></path></svg>
+          </button>
+        </div>
+      </header>
+
+      <div class="ag-body">
+        <aside class="ag-orbital-col" aria-label="Agent presence">
+          <div class="ag-stage">
+            <canvas class="ag-canvas" id="orbital" aria-hidden="true"></canvas>
+            <div class="ag-hud-top">
+              <span class="ag-tag">Orbital</span>
+              <span class="ag-readout num" id="readout">Off</span>
+            </div>
+          </div>
+          <div class="ag-meta">
+            <div class="ag-meta-row"><span class="ag-meta-key">Socket</span><span class="ag-meta-val num">agent.sock · 0600</span></div>
+            <div class="ag-meta-row"><span class="ag-meta-key">Scope</span><span class="ag-meta-val" id="scope-readout">One tab</span></div>
+            <div class="ag-meta-row"><span class="ag-meta-key">Clients</span><span class="ag-meta-val num" id="clients-readout">None</span></div>
+            <div class="ag-meta-row ag-meta-foot">
+              <a class="sh-btn" href="chrome://ass-settings/#agents">All agent settings</a>
+              <button class="foot-btn" type="button" data-close><kbd>Esc</kbd> Close</button>
+            </div>
+          </div>
+        </aside>
+
+        <div class="ag-right">
+          <div class="ag-tabs" id="tabs" role="tablist" aria-label="Agent sections">
+            <button type="button" class="ag-tab-btn" role="tab" id="tab-overview" aria-controls="pane-overview" aria-selected="true" data-pane="overview">Overview</button>
+            <button type="button" class="ag-tab-btn" role="tab" id="tab-connect" aria-controls="pane-connect" aria-selected="false" tabindex="-1" data-pane="connect">Connect MCP</button>
+            <button type="button" class="ag-tab-btn" role="tab" id="tab-permissions" aria-controls="pane-permissions" aria-selected="false" tabindex="-1" data-pane="permissions">Permissions &amp; Scope</button>
+            <button type="button" class="ag-tab-btn" role="tab" id="tab-activity" aria-controls="pane-activity" aria-selected="false" tabindex="-1" data-pane="activity">Live Activity</button>
+          </div>
+
+          <div class="ag-pane-scroll" id="scroll">
+            <!-- Overview -->
+            <section class="ag-pane" id="pane-overview" role="tabpanel" aria-labelledby="tab-overview">
+              <div class="sh-card">
+                <span class="sh-lab">Security pipeline · Opt-in only</span>
+                <span class="sh-dim">An AI agent on this Mac can open tabs of its own and work in them, while you watch. It is off until you turn it on.</span>
+                <ol class="flow">
+                  <li><span class="step-num num">1</span><span class="sh-dim"><b>Local 0600 socket.</b> Agents reach ass through <code>agent.sock</code> in your profile, readable by your user only. No network port is opened.</span></li>
+                  <li><span class="step-num num">2</span><span class="sh-dim"><b>Explicit approval.</b> A new client waits until you approve it in the sidebar. ass shows which program is asking, by name and process.</span></li>
+                  <li><span class="step-num num">3</span><span class="sh-dim"><b>Live presence and one-click takeover.</b> An agent's tabs are tagged while it works. Take a tab back with one click, or stop every agent with Stop All.</span></li>
+                </ol>
+              </div>
+              <div class="sh-card">
+                <div class="sh-ctl">
+                  <div class="session-text">
+                    <div class="sh-lab" id="session-title">No active session</div>
+                    <div class="sh-dim" id="session-sub">Agents are off. No agent can connect.</div>
+                  </div>
+                  <button class="sh-btn" id="to-activity" type="button">Live Activity</button>
+                </div>
+              </div>
+            </section>
+
+            <!-- Connect MCP -->
+            <section class="ag-pane" id="pane-connect" role="tabpanel" aria-labelledby="tab-connect" hidden>
+              <div class="sh-card">
+                <div class="sh-ctl">
+                  <span class="sh-lab">1. Build the bridge</span>
+                  <button class="sh-btn" type="button" data-copy="code-build">Copy</button>
+                </div>
+                <pre class="sh-code" id="code-build">cargo build --release --bin ass_mcp</pre>
+                <span class="sh-dim">From the ass source folder. <code>ass_mcp</code> connects a client's standard input and output to <code>agent.sock</code>. Replace <code>/path/to/ass_mcp</code> below with the built file, <code>target/release/ass_mcp</code>.</span>
+              </div>
+              <div class="sh-card">
+                <span class="sh-lab" id="lab-client">2. Add it to your client</span>
+                <div class="sh-seg" role="group" aria-labelledby="lab-client" id="clients">
+                  <button type="button" data-client="mcp" aria-pressed="true">MCP JSON</button>
+                  <button type="button" data-client="cursor" aria-pressed="false">Cursor</button>
+                  <button type="button" data-client="gemini" aria-pressed="false">Gemini CLI</button>
+                  <button type="button" data-client="codex" aria-pressed="false">Codex</button>
+                  <button type="button" data-client="antigravity" aria-pressed="false">Antigravity</button>
+                </div>
+                <div class="sh-ctl">
+                  <span class="sh-dim" id="client-where">Run in Terminal</span>
+                  <button class="sh-btn solid" type="button" data-copy="code-client">Copy</button>
+                </div>
+                <pre class="sh-code" id="code-client"></pre>
+              </div>
+              <div class="sh-card">
+                <span class="sh-lab">3. Turn on 0600 Opt-in</span>
+                <span class="sh-dim">The switch at the top of this page. Then start your client and approve it when ass asks.</span>
+              </div>
+              <span class="sh-dim copy-note" id="copy-note" role="status" aria-live="polite"></span>
+            </section>
+
+            <!-- Permissions & Scope -->
+            <section class="ag-pane" id="pane-permissions" role="tabpanel" aria-labelledby="tab-permissions" hidden>
+              <div class="sh-card">
+                <span class="sh-lab" id="lab-scope">What an approved agent may use</span>
+                <div class="sh-seg" role="group" aria-labelledby="lab-scope" id="scope">
+                  <button type="button" data-value="this_tab" aria-pressed="false">One tab</button>
+                  <button type="button" data-value="localhost" aria-pressed="false">Local sites only</button>
+                  <button type="button" data-value="full_session" aria-pressed="false">Any website</button>
+                </div>
+                <span class="sh-dim" id="scope-note"></span>
+              </div>
+              <div class="sh-card">
+                <span class="sh-lab">Always, in every scope</span>
+                <ul class="rules">
+                  <li><span class="sh-dim">Agents open only <code>http://</code> and <code>https://</code> addresses. <code>ass://</code>, <code>chrome://</code>, <code>file://</code>, <code>data:</code> and <code>javascript:</code> are refused.</span></li>
+                  <li><span class="sh-dim">An address with a user name or password in it is refused.</span></li>
+                  <li><span class="sh-dim">The activity log keeps each address without its user name, password, query and fragment, so tokens in a link are not written down.</span></li>
+                  <li><span class="sh-dim">An agent works only in tabs it opened. Your own tabs stay yours.</span></li>
+                </ul>
+              </div>
+            </section>
+
+            <!-- Live Activity -->
+            <section class="ag-pane" id="pane-activity" role="tabpanel" aria-labelledby="tab-activity" hidden>
+              <div class="sh-card">
+                <span class="sh-lab">Connected clients</span>
+                <div class="table-wrap">
+                  <table class="grid" id="clients-table">
+                    <thead><tr><th scope="col">Client</th><th scope="col">Program</th><th scope="col">Process</th><th scope="col">State</th></tr></thead>
+                    <tbody id="clients-body"></tbody>
+                  </table>
+                </div>
+                <p class="empty sh-dim" id="clients-empty">No client is connected.</p>
+              </div>
+              <div class="sh-card">
+                <div class="sh-ctl">
+                  <span class="sh-lab">Activity log</span>
+                  <div class="log-tools">
+                    <input class="sh-input" id="filter" type="search" placeholder="Filter" aria-label="Filter the activity log" spellcheck="false" autocomplete="off">
+                    <button class="sh-btn" id="refresh" type="button">Refresh</button>
+                  </div>
+                </div>
+                <div class="table-wrap">
+                  <table class="grid num" id="log-table">
+                    <thead><tr><th scope="col">Time</th><th scope="col">Agent</th><th scope="col">Tool</th><th scope="col">Tab</th><th scope="col">Address</th><th scope="col">Outcome</th></tr></thead>
+                    <tbody id="log-body"></tbody>
+                  </table>
+                </div>
+                <p class="empty sh-dim" id="log-empty">Nothing yet. Each call an agent makes is written here.</p>
+                <span class="sh-dim" id="log-count"></span>
+              </div>
+            </section>
+          </div>
+        </div>
+      </div>
+      </div>
+    </div>
+  </body>
+</html>

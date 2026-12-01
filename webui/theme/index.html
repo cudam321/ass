@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light dark">
+    <title>Theme</title>
+    <link rel="stylesheet" href="../tokens.css">
+    <link rel="stylesheet" href="theme.css">
+    <script src="../apply.js"></script>
+    <script type="module" src="theme.js"></script>
+  </head>
+  <body>
+    <main class="page">
+      <header class="bar">
+        <div>
+          <div class="title-row">
+            <h1>Theme</h1>
+            <span class="scope">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="3" width="11" height="10" rx="2"></rect><path d="M6.2 3v10"></path></svg>
+              Colors apply to the current Space
+            </span>
+          </div>
+          <p class="sub">Two colors draw everything. Every other shade is mixed from them.</p>
+        </div>
+        <span class="sh-save-pill" id="status" role="status" aria-live="polite">Saved</span>
+        <button class="modal-close" type="button" data-modal-close aria-label="Close Theme (Esc)" title="Close (Esc)">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"></path></svg>
+        </button>
+      </header>
+
+      <div class="studio">
+        <section class="preview" aria-label="Preview">
+          <div class="stage">
+            <canvas id="art" aria-hidden="true"></canvas>
+          </div>
+          <div class="sample">
+            <div class="sample-text">
+              <span class="sample-title">Ink on ground</span>
+              <span class="sh-dim num" id="muted-note">Muted text is mixed at 60%</span>
+            </div>
+            <span class="sample-solid" aria-hidden="true">Button</span>
+          </div>
+        </section>
+
+        <section class="sh-rows controls" aria-label="Theme settings">
+          <div class="sh-row">
+            <span class="sh-lab" id="lab-preset">Presets</span>
+            <div class="presets" role="group" aria-labelledby="lab-preset">
+              <button class="preset" type="button" data-preset="system" aria-pressed="false"><span class="sw auto" aria-hidden="true"></span>System</button>
+              <button class="preset" type="button" data-preset="ink" data-ink="#ffffff" data-ground="#000000" aria-pressed="false"><span class="sw" aria-hidden="true"></span>Ink</button>
+              <button class="preset" type="button" data-preset="paper" data-ink="#000000" data-ground="#ffffff" aria-pressed="false"><span class="sw" aria-hidden="true"></span>Paper</button>
+              <button class="preset" type="button" data-preset="blueprint" data-ink="#eef4ff" data-ground="#0a1628" aria-pressed="false"><span class="sw" aria-hidden="true"></span>Blueprint</button>
+              <button class="preset" type="button" data-preset="signal" data-ink="#ff8a6a" data-ground="#09090b" aria-pressed="false"><span class="sw" aria-hidden="true"></span>Signal</button>
+              <button class="preset" type="button" data-preset="moss" data-ink="#ddf3e4" data-ground="#0d1b14" aria-pressed="false"><span class="sw" aria-hidden="true"></span>Moss</button>
+              <button class="preset" type="button" data-preset="warm-paper" data-ink="#1a1714" data-ground="#f5efe6" aria-pressed="false"><span class="sw" aria-hidden="true"></span>Warm Paper</button>
+              <button class="preset" type="button" data-preset="graphite" data-ink="#f2f2f3" data-ground="#141416" aria-pressed="false"><span class="sw" aria-hidden="true"></span>Graphite</button>
+              <button class="preset" type="button" data-preset="espresso" data-ink="#f5e9dc" data-ground="#17110d" aria-pressed="false"><span class="sw" aria-hidden="true"></span>Espresso</button>
+              <button class="preset" type="button" data-preset="cobalt" data-ink="#0a1933" data-ground="#edf3ff" aria-pressed="false"><span class="sw" aria-hidden="true"></span>Cobalt</button>
+              <button class="preset" type="button" data-preset="terminal" data-ink="#7cff9b" data-ground="#07110a" aria-pressed="false"><span class="sw" aria-hidden="true"></span>Terminal</button>
+              <button class="preset" type="button" data-preset="plum" data-ink="#f7ebf9" data-ground="#180e1c" aria-pressed="false"><span class="sw" aria-hidden="true"></span>Plum</button>
+            </div>
+          </div>
+
+          <div class="sh-row">
+            <label class="sh-lab" for="ink-hex">Ink</label>
+            <div class="color-field">
+              <input class="picker" id="ink-pick" type="color" aria-label="Pick ink color" data-role="ink">
+              <input class="sh-input hex num" id="ink-hex" type="text" maxlength="7" spellcheck="false" autocomplete="off" data-role="ink">
+            </div>
+          </div>
+
+          <div class="sh-row">
+            <label class="sh-lab" for="ground-hex">Ground</label>
+            <div class="color-field">
+              <input class="picker" id="ground-pick" type="color" aria-label="Pick ground color" data-role="ground">
+              <input class="sh-input hex num" id="ground-hex" type="text" maxlength="7" spellcheck="false" autocomplete="off" data-role="ground">
+              <button class="sh-btn" id="swap" type="button">
+                <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 3v10M2.5 5l2-2 2 2M11.5 13V3M9.5 11l2 2 2-2"></path></svg>
+                Swap
+              </button>
+            </div>
+          </div>
+
+          <div class="sh-row">
+            <span class="sh-lab">Contrast</span>
+            <div class="sh-ctl">
+              <span class="contrast num" id="contrast" role="status" aria-live="polite">21.0 : 1 · Readable</span>
+              <span class="sh-dim">Pairs under 7.5 : 1 are refused</span>
+            </div>
+          </div>
+
+          <div class="sh-row">
+            <span class="sh-lab" id="lab-pattern">Dot pattern</span>
+            <div class="patterns" role="group" aria-labelledby="lab-pattern">
+              <button class="pattern" type="button" data-pattern="honeycomb" aria-pressed="false"><canvas aria-hidden="true"></canvas><span>Honeycomb</span></button>
+              <button class="pattern" type="button" data-pattern="matrix" aria-pressed="false"><canvas aria-hidden="true"></canvas><span>Matrix</span></button>
+              <button class="pattern" type="button" data-pattern="spiral" aria-pressed="false"><canvas aria-hidden="true"></canvas><span>Spiral</span></button>
+            </div>
+          </div>
+
+          <div class="sh-row">
+            <span class="sh-lab" id="lab-shape">Dot shape</span>
+            <div class="sh-ctl">
+              <div class="sh-seg" role="group" aria-labelledby="lab-shape" id="shape">
+                <button type="button" data-value="round" aria-pressed="false">Round</button>
+                <button type="button" data-value="square" aria-pressed="false">Square</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="sh-row">
+            <label class="sh-lab" for="density">Dot density</label>
+            <div class="range-field">
+              <input class="sh-range" id="density" type="range" min="5" max="13" step="1">
+              <output class="range-out num" id="density-out" for="density">9 across</output>
+            </div>
+          </div>
+
+          <div class="sh-row">
+            <label class="sh-lab" for="radius">Corner radius</label>
+            <div class="range-field">
+              <input class="sh-range" id="radius" type="range" min="0" max="16" step="1">
+              <output class="range-out num" id="radius-out" for="radius">10 px</output>
+            </div>
+          </div>
+
+          <div class="sh-row">
+            <span class="sh-lab">Default</span>
+            <div class="sh-ctl">
+              <span class="sh-dim">Black and white, following the system, honeycomb, 9 across, 10 px.</span>
+              <button class="sh-btn" id="reset" type="button">Reset to default</button>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <section class="block" id="start-page" aria-labelledby="start-title">
+        <header class="block-head">
+          <h2 id="start-title">Start page</h2>
+          <p class="sub">The art on a new tab, drawn in the same two colors.</p>
+        </header>
+
+        <div class="studio">
+          <div class="preview">
+            <div class="stage start-stage" aria-hidden="true">
+              <canvas class="start-field" id="start-field" hidden></canvas>
+              <div class="mini">
+                <span class="mini-clock num" id="mini-clock" hidden></span>
+                <canvas class="mini-hero" id="start-hero" hidden></canvas>
+                <span class="mini-ask">Search, or type an address</span>
+                <span class="mini-links" id="mini-links"><span></span><span></span><span></span></span>
+              </div>
+            </div>
+          </div>
+
+          <div class="sh-rows controls">
+            <div class="sh-row top">
+              <span class="sh-lab" id="lab-art">Artwork</span>
+              <!-- One button per entry of ART_CATALOG, built by theme.js. -->
+              <div class="arts" id="arts" role="group" aria-labelledby="lab-art"></div>
+            </div>
+
+            <div class="sh-row">
+              <span class="sh-lab" id="lab-motion">Art motion</span>
+              <div class="sh-ctl">
+                <div class="sh-seg" role="group" aria-labelledby="lab-motion" id="art-motion">
+                  <button type="button" data-value="gentle" aria-pressed="false">Gentle</button>
+                  <button type="button" data-value="still" aria-pressed="false">Still</button>
+                </div>
+                <span class="sh-dim">Still when the Mac asks for reduced motion.</span>
+              </div>
+            </div>
+
+            <div class="sh-row">
+              <span class="sh-lab" id="lab-clock">Show clock</span>
+              <div class="sh-ctl">
+                <span class="sh-dim">The time and date above the field.</span>
+                <button class="switch" id="show-clock" type="button" role="switch" aria-checked="false" aria-labelledby="lab-clock"><span class="switch-thumb"></span></button>
+              </div>
+            </div>
+
+            <div class="sh-row">
+              <span class="sh-lab" id="lab-links">Show quick links</span>
+              <div class="sh-ctl">
+                <span class="sh-dim">Theme, Settings and AI Agents under the field.</span>
+                <button class="switch" id="show-shortcuts" type="button" role="switch" aria-checked="false" aria-labelledby="lab-links"><span class="switch-thumb"></span></button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </body>
+</html>

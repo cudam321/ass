@@ -1,0 +1,136 @@
+// Copyright 2026 Ass Browser Authors. Use of this source code is governed by a
+// BSD-3-Clause license that can be found in the LICENSE file.
+
+#ifndef CHROME_BROWSER_ASS_SIDEBAR_ASS_LIBRARY_VIEW_H_
+#define CHROME_BROWSER_ASS_SIDEBAR_ASS_LIBRARY_VIEW_H_
+
+#include <memory>
+#include <string>
+
+#include "base/memory/raw_ptr.h"
+#include "base/memory/weak_ptr.h"
+#include "base/time/time.h"
+#include "base/timer/timer.h"
+#include "chrome/browser/ass_sidebar/ass_chrome_web_delegate.h"
+#include "content/public/browser/web_contents_observer.h"
+#include "ui/base/accelerators/accelerator.h"
+#include "ui/base/metadata/metadata_header_macros.h"
+#include "ui/views/view.h"
+
+class BrowserWindowInterface;
+
+namespace views {
+class FocusManager;
+class WebView;
+}  // namespace views
+
+namespace ass_sidebar {
+
+class AssSidebarView;
+class AssWheelPhaseObserver;
+
+// Pre-mounted, GPU-animated Library view inside `BrowserView`
+// (`chrome://ass-library/`).
+//
+// Supports two layout modes matching Zen Browser's Library architecture:
+// - Drawer mode (`History`, `Bookmarks`, `Downloads`, `Extensions`): 384 px
+//   rail + list drawer on the left while the live webpage stays visible and
+//   interactive on the right.
+// - Full-width mode (`Spaces`): edge-to-edge multi-column Spaces board.
+//
+// Smoothly tracks 1:1 macOS trackpad swipe progress (`open_progress_` in
+// `[0, 1]` with rubber-band damping) and settles with a 120 Hz spring
+// (`stiffness = 720, damping = 47, mass = 1.2`). Preserves macOS 38 px native
+// traffic lights and window dragging in the top-left rail region.
+class AssLibraryView : public views::View,
+                       public content::WebContentsObserver {
+  METADATA_HEADER(AssLibraryView, views::View)
+
+ public:
+  static constexpr int kDrawerWidth = 384;
+
+  explicit AssLibraryView(BrowserWindowInterface* browser);
+  ~AssLibraryView() override;
+
+  AssLibraryView(const AssLibraryView&) = delete;
+  AssLibraryView& operator=(const AssLibraryView&) = delete;
+
+  void RegisterAccelerators(views::FocusManager* focus_manager);
+  void SetSidebarView(AssSidebarView* sidebar);
+
+  void Open(const std::string& query);
+  void Close();
+  void CloseImmediate();
+  void PostClose();
+  void RefreshPalette();
+
+  // Switches between `"drawer"` (live webpage visible on right) and `"full"`
+  // (edge-to-edge Spaces board).
+  void SetLayoutMode(const std::string& mode);
+
+  // Drives 1:1 finger-tracked swipe in/out (`"start"`, `"progress"`, `"end"`,
+  // `"cancel"`). `progress` is in `[0, 1]` (overshoot rubber-banded);
+  // `velocity` is normalized units/second toward the target direction.
+  void HandleSwipe(const std::string& action, double progress, double velocity);
+
+  bool IsOpen() const { return is_open_; }
+  float open_progress() const { return open_progress_; }
+  bool IsPositionInWindowCaption(const gfx::Point& point) const;
+
+  // views::View:
+  gfx::Size CalculatePreferredSize(
+      const views::SizeBounds& available_size) const override;
+  void Layout(PassKey) override;
+  void OnBoundsChanged(const gfx::Rect& previous_bounds) override;
+  void OnThemeChanged() override;
+  void RemovedFromWidget() override;
+
+  // ui::AcceleratorTarget:
+  bool AcceleratorPressed(const ui::Accelerator& accelerator) override;
+  bool CanHandleAccelerators() const override;
+
+  // content::WebContentsObserver:
+  void RenderViewReady() override;
+  void DidFinishNavigation(
+      content::NavigationHandle* navigation_handle) override;
+
+ private:
+  void EnsureLoaded(const std::string& initial_tab);
+  void ApplyWebBackground();
+  void ApplyBorderForMode();
+  void ApplyProgressVisuals();
+  void AnimateTo(float target, float initial_velocity = 0.0f);
+  void StepSpring();
+  void FinishSettledState();
+  void RestoreSidebarVisuals();
+  bool IsRightSide() const;
+
+  static float RubberBand(float offset, float dimension, float constant);
+  static std::string ExtractTabFromQuery(const std::string& query);
+
+  raw_ptr<BrowserWindowInterface> browser_ = nullptr;
+  raw_ptr<AssSidebarView> sidebar_view_ = nullptr;
+  raw_ptr<views::WebView> web_view_ = nullptr;
+  raw_ptr<views::FocusManager> registered_focus_manager_ = nullptr;
+  std::unique_ptr<AssWheelPhaseObserver> wheel_observer_;
+  AssChromeWebDelegate web_delegate_;
+
+  bool loaded_ = false;
+  bool is_open_ = false;
+  bool full_width_mode_ = true;
+  bool is_swiping_ = false;
+  bool swipe_started_open_ = false;
+  bool closing_ = false;
+
+  float open_progress_ = 0.0f;
+  float spring_target_ = 0.0f;
+  float spring_velocity_ = 0.0f;
+  base::TimeTicks last_spring_tick_;
+  base::RepeatingTimer spring_timer_;
+
+  base::WeakPtrFactory<AssLibraryView> weak_factory_{this};
+};
+
+}  // namespace ass_sidebar
+
+#endif  // CHROME_BROWSER_ASS_SIDEBAR_ASS_LIBRARY_VIEW_H_

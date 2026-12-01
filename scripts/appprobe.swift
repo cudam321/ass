@@ -1,4 +1,4 @@
-// Window and focus probe for app tests in test window mode (src/test_window.rs).
+// Window and focus probe for app tests in test window mode (ASS_TEST_WINDOW=invisible).
 // Needs no Accessibility or Screen Recording permission.
 //
 //   swiftc -O -o appprobe scripts/appprobe.swift
@@ -46,7 +46,7 @@
 //
 // Desktops (Spaces), and whether the window could be seen. A window at the
 // normal level (layer 0) belongs to one desktop. Test window mode puts the app's
-// window above it, at layer 8, and on every desktop (src/test_window.rs). The
+// window above it, at layer 8, and on every desktop (ASS_TEST_WINDOW=invisible). The
 // window list gives the layer but not the collection behaviour, so the probe
 // goes by the layer: a window above layer 0 is taken to be on every desktop.
 // What each record and summary count means, for each kind:
@@ -74,7 +74,8 @@
 //       Windows above its own layer are left out. At layer 0 those are the menu
 //       bar, the Dock and the like. At layer 8 they also include a window at layer
 //       23 of another app, which held the whole window in up to 281 of 959
-//       samples while macOS reported the window visible (card 68, trials 3 to 5).
+//       samples while macOS reported the window visible (three trials of a bare
+//       program at layer 8, docs/ARCHITECTURE.md, known issue 23).
 //   hidden-off-screen, hidden-off-display, hidden-covered  Samples in which the
 //       main window (the first window of the app of at least 200 by 200 to be on
 //       screen) could not be seen outside a desktop switch. A sample in which it
@@ -88,8 +89,8 @@
 //       kinds. At layer 0 it counts the time the window spent on another desktop;
 //       above layer 0 it should stay 0. It is the probe's reading of the window list:
 //       macOS's own occlusion state of another process's window cannot be read.
-//       In card 68's trials 3 to 5 (a bare program at layer 8 with this
-//       behaviour, 14 desktop changes) every span in which macOS reported the
+//       In those three trials (a bare program at layer 8 with this behaviour,
+//       14 desktop changes) every span in which macOS reported the
 //       program's window occluded began at most one sample before a slide and
 //       ended within it, and these counts stay 0 on their logs.
 //   pointer-over-window  Samples in which the pointer stood over an on-screen

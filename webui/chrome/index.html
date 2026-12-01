@@ -1,0 +1,290 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>ass chrome</title>
+  <link rel="stylesheet" href="../tokens.css">
+  <link rel="stylesheet" href="chrome.css">
+  <script src="../apply.js"></script>
+  <script type="module" src="chrome.js"></script>
+</head>
+<body data-mode="sidebar" data-private="false" data-fullscreen="false" data-agent="idle">
+
+  <!-- ===================================================================
+       Mode 1: vertical sidebar (200-400 px wide, full window height)
+       =================================================================== -->
+  <aside class="sidebar" aria-label="Browser sidebar">
+    <header class="side-top">
+      <div class="side-top-lights" aria-hidden="true"></div>
+      <div class="side-top-actions">
+        <button class="icon-btn" data-nav="back" type="button" aria-label="Back" title="Back (⌘[)">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3.5 5.5 8 10 12.5"></path></svg>
+        </button>
+        <button class="icon-btn" data-nav="forward" type="button" aria-label="Forward" title="Forward (⌘])">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"></path></svg>
+        </button>
+        <button class="icon-btn" data-nav="reload" type="button" aria-label="Reload" title="Reload (⌘R)">
+          <svg class="ico-reload" viewBox="0 0 16 16" aria-hidden="true"><path d="M12.33 5.5A5 5 0 1 1 8 3"></path><path d="M7 1.25 8.75 3 7 4.75"></path></svg>
+          <svg class="ico-stop" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"></path></svg>
+        </button>
+        <span class="side-top-sep" aria-hidden="true"></span>
+        <button class="icon-btn" data-toggle-sidebar type="button" aria-label="Collapse sidebar" title="Collapse sidebar (⌘S)">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="3" width="11" height="10" rx="1.8"></rect><path d="M6.2 3v10"></path></svg>
+        </button>
+      </div>
+    </header>
+
+    <div class="side-body">
+      <div class="side-private-banner" role="status" aria-label="Private window">
+        <span class="side-private-lead">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 8.5c2-3 10-3 12 0M5 11.5a2 2 0 1 0 0-4 2 2 0 0 0 0 4Zm6 0a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z"></path></svg>
+          <span>Private</span>
+        </span>
+        <span class="side-private-meta">Nothing is kept</span>
+      </div>
+
+      <div class="side-addr-stack">
+        <div class="addr side-addr" data-addr>
+          <button class="icon-btn site-ctl-btn" data-site-controls type="button" aria-haspopup="dialog" aria-expanded="false" aria-label="Site controls" title="Site controls">
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 5h10M3 11h10"></path><circle class="knob" cx="6" cy="5" r="1.7"></circle><circle class="knob" cx="10" cy="11" r="1.7"></circle></svg>
+          </button>
+          <label class="addr-field">
+            <canvas class="ass-mark" data-mark aria-hidden="true"></canvas>
+            <input class="addr-input" data-addr-input type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Search or enter address" aria-label="Address and search bar">
+          </label>
+          <div class="addr-actions">
+            <button class="icon-btn" data-copy-clean type="button" aria-label="Copy clean URL" title="Copy clean URL">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6.5 9.5 9.5 6.5M5.2 7.5 4 8.7a2.5 2.5 0 0 0 3.5 3.5l1.2-1.2M10.8 8.5 12 7.3A2.5 2.5 0 0 0 8.5 3.8L7.3 5"></path></svg>
+            </button>
+            <button class="icon-btn" data-copy-ai type="button" aria-label="Copy for AI" title="Copy for AI">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M7.25 3.25H3.75A1.25 1.25 0 0 0 2.5 4.5v7.75a1.25 1.25 0 0 0 1.25 1.25h6.5a1.25 1.25 0 0 0 1.25-1.25V8.5"></path><path d="M5 8.25h3.5M5 10.75h4"></path><path class="ai-dot" d="M11.5 1.4c.35 1.8.8 2.25 2.6 2.6-1.8.35-2.25.8-2.6 2.6-.35-1.8-.8-2.25-2.6-2.6 1.8-.35 2.25-.8 2.6-2.6Z"></path></svg>
+            </button>
+          </div>
+        </div>
+
+        <div class="side-ext-bar" aria-label="Extensions" hidden>
+          <div class="side-ext-items"></div>
+          <button class="side-ext-manage" data-open-extensions type="button" aria-label="Manage extensions" title="Manage extensions">
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.5v9M3.5 8h9"></path></svg>
+          </button>
+        </div>
+      </div>
+
+      <!-- Shown only while an unpinned tab is dragged -->
+      <div class="pin-drop" aria-hidden="true">
+        <svg viewBox="0 0 16 16"><path d="M9.6 2.6 13.4 6.4M10.9 3.9 8.2 6.6 5.4 6.9 9.1 10.6l.3-2.8 2.7-2.7M7.2 8.8 3 13"></path></svg>
+        <span>Drop to pin</span>
+      </div>
+
+      <div class="pinned-grid" role="tablist" aria-label="Pinned tabs" hidden></div>
+
+      <div class="spaces-carousel" aria-label="Spaces"><div class="spaces-track"></div></div>
+
+      <footer class="side-footer">
+        <div class="media-dock" aria-label="Playing audio" hidden>
+          <span class="eq-bars" aria-hidden="true"><i></i><i></i><i></i></span>
+          <div class="media-meta">
+            <div class="media-title" data-media-title></div>
+            <div class="media-sub" data-media-sub></div>
+          </div>
+          <div class="media-btns">
+            <button class="mini-icon" data-media-mute type="button" aria-label="Mute tab" title="Mute tab">
+              <svg class="ico-sound" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 6.5h2.5L9 3.8v8.4L5.5 9.5H3zM11.5 6a3 3 0 0 1 0 4"></path></svg>
+              <svg class="ico-muted" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 6.5h2.5L9 3.8v8.4L5.5 9.5H3zM11 6.5l3 3M14 6.5l-3 3"></path></svg>
+            </button>
+            <button class="mini-icon" data-media-jump type="button" aria-label="Go to tab" title="Go to tab">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5 11 11 5M6.5 5H11v4.5"></path></svg>
+            </button>
+          </div>
+        </div>
+
+        <div class="approval-card" role="alertdialog" aria-labelledby="approval-title" aria-describedby="approval-peer" data-armed="false" hidden>
+          <div class="approval-head">
+            <svg class="orbital-glyph is-live" viewBox="0 0 16 16" aria-hidden="true"><circle class="orb-outer" cx="8" cy="8" r="6.4"></circle><circle class="orb-inner" cx="8" cy="8" r="3.6"></circle><circle class="orb-core" cx="8" cy="8" r="1.5"></circle></svg>
+            <div class="approval-text">
+              <div class="approval-title" id="approval-title"></div>
+              <div class="approval-peer" id="approval-peer"></div>
+            </div>
+          </div>
+          <div class="approval-actions">
+            <button class="sh-btn" data-approve="false" type="button" aria-disabled="true">Deny</button>
+            <button class="sh-btn" data-approve="true" type="button" aria-disabled="true">Allow</button>
+          </div>
+        </div>
+
+        <div class="download-chip" hidden>
+          <button class="dl-open" data-dl-open type="button">
+            <svg class="grip-dots" viewBox="0 0 10 14" aria-hidden="true"><circle cx="3" cy="3" r="1"></circle><circle cx="7" cy="3" r="1"></circle><circle cx="3" cy="7" r="1"></circle><circle cx="7" cy="7" r="1"></circle><circle cx="3" cy="11" r="1"></circle><circle cx="7" cy="11" r="1"></circle></svg>
+            <span class="dl-meta">
+              <span class="dl-name" data-dl-name></span>
+              <span class="dl-size num" data-dl-size></span>
+            </span>
+          </button>
+          <button class="mini-icon" data-dl-dismiss type="button" aria-label="Dismiss download" title="Dismiss">
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"></path></svg>
+          </button>
+        </div>
+
+        <button class="ram-pill" data-ram-pill type="button" aria-haspopup="dialog" aria-expanded="false" hidden>
+          <span class="ram-pill-left">
+            <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="4.5" width="11" height="7" rx="1.4"></rect><path d="M5.5 7v2M8 7v2M10.5 7v2"></path></svg>
+            <span class="num" data-ram-summary></span>
+          </span>
+          <svg class="ram-chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 10l3-3 3 3"></path></svg>
+        </button>
+
+        <div class="space-strip">
+          <button class="lib-btn" data-open-library type="button" aria-label="Library" title="Library">
+            <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.25" y="2.75" width="11.5" height="3.5" rx="1"></rect><path d="M3.25 6.25v5.5a1.5 1.5 0 0 0 1.5 1.5h6.5a1.5 1.5 0 0 0 1.5-1.5v-5.5M6.5 8.75h3"></path></svg>
+          </button>
+          <div class="space-strip-icons" role="tablist" aria-label="Spaces"></div>
+          <button class="space-add-btn" data-space-new type="button" aria-haspopup="dialog" aria-expanded="false" aria-label="New Space" title="New Space">
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.5v9M3.5 8h9"></path></svg>
+          </button>
+        </div>
+      </footer>
+    </div>
+  </aside>
+
+  <!-- ===================================================================
+       Mode 2: collapsed sidebar (38 px bar across the window)
+       =================================================================== -->
+  <header class="hbar" aria-label="Browser toolbar">
+    <div class="lights-gap" aria-hidden="true"></div>
+    <button class="mini-pill-btn" data-toggle-sidebar type="button" title="Show sidebar (⌘S)">
+      <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="3" width="11" height="10" rx="1.8"></rect><path d="M6.2 3v10"></path></svg>
+      <span class="pill-label">Show sidebar</span>
+      <kbd>⌘S</kbd>
+    </button>
+    <div class="nav-group">
+      <button class="icon-btn" data-nav="back" type="button" aria-label="Back" title="Back (⌘[)">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3.5 5.5 8 10 12.5"></path></svg>
+      </button>
+      <button class="icon-btn" data-nav="forward" type="button" aria-label="Forward" title="Forward (⌘])">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"></path></svg>
+      </button>
+      <button class="icon-btn" data-nav="reload" type="button" aria-label="Reload" title="Reload (⌘R)">
+        <svg class="ico-reload" viewBox="0 0 16 16" aria-hidden="true"><path d="M12.33 5.5A5 5 0 1 1 8 3"></path><path d="M7 1.25 8.75 3 7 4.75"></path></svg>
+        <svg class="ico-stop" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"></path></svg>
+      </button>
+    </div>
+    <div class="addr top-addr" data-addr>
+      <button class="icon-btn site-ctl-btn" data-site-controls type="button" aria-label="Site settings" title="Site settings">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 5h10M3 11h10"></path><circle class="knob" cx="6" cy="5" r="1.7"></circle><circle class="knob" cx="10" cy="11" r="1.7"></circle></svg>
+      </button>
+      <label class="addr-field">
+        <canvas class="ass-mark" data-mark aria-hidden="true"></canvas>
+        <input class="addr-input" data-addr-input type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Search or enter address" aria-label="Address and search bar">
+      </label>
+      <div class="addr-actions">
+        <button class="icon-btn" data-copy-clean type="button" aria-label="Copy clean URL" title="Copy clean URL">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6.5 9.5 9.5 6.5M5.2 7.5 4 8.7a2.5 2.5 0 0 0 3.5 3.5l1.2-1.2M10.8 8.5 12 7.3A2.5 2.5 0 0 0 8.5 3.8L7.3 5"></path></svg>
+        </button>
+        <button class="icon-btn" data-copy-ai type="button" aria-label="Copy for AI" title="Copy for AI">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M7.25 3.25H3.75A1.25 1.25 0 0 0 2.5 4.5v7.75a1.25 1.25 0 0 0 1.25 1.25h6.5a1.25 1.25 0 0 0 1.25-1.25V8.5"></path><path d="M5 8.25h3.5M5 10.75h4"></path><path class="ai-dot" d="M11.5 1.4c.35 1.8.8 2.25 2.6 2.6-1.8.35-2.25.8-2.6 2.6-.35-1.8-.8-2.25-2.6-2.6 1.8-.35 2.25-.8 2.6-2.6Z"></path></svg>
+        </button>
+      </div>
+    </div>
+    <div class="bar-tools">
+      <button class="icon-btn" data-new-tab type="button" aria-label="New tab" title="New tab (⌘T)">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.5v9M3.5 8h9"></path></svg>
+      </button>
+      <span class="hair-v" aria-hidden="true"></span>
+      <button class="icon-btn" data-open-page="agents" type="button" aria-label="AI agents" title="AI agents">
+        <svg class="orbital-glyph" viewBox="0 0 16 16" aria-hidden="true"><circle class="orb-outer" cx="8" cy="8" r="6.4"></circle><circle class="orb-inner" cx="8" cy="8" r="3.6"></circle><circle class="orb-core" cx="8" cy="8" r="1.5"></circle></svg>
+      </button>
+      <button class="icon-btn" data-open-page="theme" type="button" aria-label="Theme" title="Theme">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.5"></circle><path class="fill" d="M8 2.5a5.5 5.5 0 0 1 0 11Z"></path></svg>
+      </button>
+      <button class="icon-btn" data-open-page="settings" type="button" aria-label="Settings" title="Settings (⌘,)">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="2.2"></circle><path d="M8 2.2v1.6M8 12.2v1.6M2.2 8h1.6M12.2 8h1.6M3.9 3.9l1.13 1.13M10.97 10.97l1.13 1.13M3.9 12.1l1.13-1.13M10.97 5.03l1.13-1.13"></path></svg>
+      </button>
+    </div>
+  </header>
+
+  <!-- ===================================================================
+       Mode 3: horizontal tabs (38 px strip + 36 px toolbar = 74 px)
+       =================================================================== -->
+  <header class="top-chrome" aria-label="Browser tabs and toolbar">
+    <div class="top-strip">
+      <div class="lights-gap" aria-hidden="true"></div>
+      <div class="top-pinned" role="tablist" aria-label="Pinned tabs"></div>
+      <span class="hair-v top-pinned-sep" aria-hidden="true"></span>
+      <div class="top-tabs" role="tablist" aria-label="Tabs"></div>
+      <button class="icon-btn top-new-tab" data-new-tab type="button" aria-label="New tab" title="New tab (⌘T)">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.5v9M3.5 8h9"></path></svg>
+      </button>
+      <div class="top-right">
+        <div class="space-dots" role="tablist" aria-label="Spaces"></div>
+        <span class="private-pill" aria-label="Private window">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 8.5c2-3 10-3 12 0M5 11.5a2 2 0 1 0 0-4 2 2 0 0 0 0 4Zm6 0a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z"></path></svg>
+          Private
+        </span>
+        <span class="profile-chip" title="Current Space">
+          <span class="profile-avatar" data-space-avatar aria-hidden="true"></span>
+          <span class="profile-chip-name" data-space-chip></span>
+        </span>
+        <button class="agent-status-btn" data-open-page="agents" type="button" aria-label="AI agents" title="AI agents">
+          <svg class="orbital-glyph" viewBox="0 0 16 16" aria-hidden="true"><circle class="orb-outer" cx="8" cy="8" r="6.4"></circle><circle class="orb-inner" cx="8" cy="8" r="3.6"></circle><circle class="orb-core" cx="8" cy="8" r="1.5"></circle></svg>
+        </button>
+      </div>
+    </div>
+    <div class="top-toolbar">
+      <div class="nav-group">
+        <button class="icon-btn" data-nav="back" type="button" aria-label="Back" title="Back (⌘[)">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3.5 5.5 8 10 12.5"></path></svg>
+        </button>
+        <button class="icon-btn" data-nav="forward" type="button" aria-label="Forward" title="Forward (⌘])">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"></path></svg>
+        </button>
+        <button class="icon-btn" data-nav="reload" type="button" aria-label="Reload" title="Reload (⌘R)">
+          <svg class="ico-reload" viewBox="0 0 16 16" aria-hidden="true"><path d="M12.33 5.5A5 5 0 1 1 8 3"></path><path d="M7 1.25 8.75 3 7 4.75"></path></svg>
+          <svg class="ico-stop" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"></path></svg>
+        </button>
+      </div>
+      <div class="addr top-addr" data-addr>
+        <button class="icon-btn site-ctl-btn" data-site-controls type="button" aria-label="Site settings" title="Site settings">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 5h10M3 11h10"></path><circle class="knob" cx="6" cy="5" r="1.7"></circle><circle class="knob" cx="10" cy="11" r="1.7"></circle></svg>
+        </button>
+        <label class="addr-field">
+          <canvas class="ass-mark" data-mark aria-hidden="true"></canvas>
+          <input class="addr-input" data-addr-input type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Search or enter address" aria-label="Address and search bar">
+        </label>
+        <div class="addr-actions">
+          <button class="icon-btn" data-copy-clean type="button" aria-label="Copy clean URL" title="Copy clean URL">
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6.5 9.5 9.5 6.5M5.2 7.5 4 8.7a2.5 2.5 0 0 0 3.5 3.5l1.2-1.2M10.8 8.5 12 7.3A2.5 2.5 0 0 0 8.5 3.8L7.3 5"></path></svg>
+          </button>
+          <button class="icon-btn" data-copy-ai type="button" aria-label="Copy for AI" title="Copy for AI">
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M7.25 3.25H3.75A1.25 1.25 0 0 0 2.5 4.5v7.75a1.25 1.25 0 0 0 1.25 1.25h6.5a1.25 1.25 0 0 0 1.25-1.25V8.5"></path><path d="M5 8.25h3.5M5 10.75h4"></path><path class="ai-dot" d="M11.5 1.4c.35 1.8.8 2.25 2.6 2.6-1.8.35-2.25.8-2.6 2.6-.35-1.8-.8-2.25-2.6-2.6 1.8-.35 2.25-.8 2.6-2.6Z"></path></svg>
+          </button>
+        </div>
+      </div>
+      <div class="top-tools">
+        <button class="icon-btn" data-open-extensions type="button" aria-label="Extensions" title="Extensions">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.5v9M3.5 8h9"></path></svg>
+        </button>
+        <span class="ram-readout num" data-ram-readout hidden></span>
+        <button class="icon-btn" data-open-library type="button" aria-label="Library" title="Library">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.25" y="2.75" width="11.5" height="3.5" rx="1"></rect><path d="M3.25 6.25v5.5a1.5 1.5 0 0 0 1.5 1.5h6.5a1.5 1.5 0 0 0 1.5-1.5v-5.5M6.5 8.75h3"></path></svg>
+        </button>
+        <button class="icon-btn" data-open-page="theme" type="button" aria-label="Theme" title="Theme">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.5"></circle><path class="fill" d="M8 2.5a5.5 5.5 0 0 1 0 11Z"></path></svg>
+        </button>
+        <button class="icon-btn" data-open-page="settings" type="button" aria-label="Settings" title="Settings (⌘,)">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="2.2"></circle><path d="M8 2.2v1.6M8 12.2v1.6M2.2 8h1.6M12.2 8h1.6M3.9 3.9l1.13 1.13M10.97 10.97l1.13 1.13M3.9 12.1l1.13-1.13M10.97 5.03l1.13-1.13"></path></svg>
+        </button>
+        <button class="icon-btn" data-use-sidebar type="button" aria-label="Switch to vertical sidebar" title="Switch to vertical sidebar">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="3" width="11" height="10" rx="1.8"></rect><path d="M6 3v10"></path></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Tab context menu (sidebar mode), filled on open -->
+  <div class="tab-menu" role="menu" aria-label="Tab" tabindex="-1" hidden></div>
+
+  <div class="chrome-toast" role="status" aria-live="polite"></div>
+</body>
+</html>
