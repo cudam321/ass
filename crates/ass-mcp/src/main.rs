@@ -107,17 +107,73 @@ fn validate_socket_path(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn verify_peer_uid(stream: &UnixStream) -> Result<(), String> {
-    let mut peer_uid: libc::uid_t = libc::uid_t::MAX;
-    let mut peer_gid: libc::gid_t = libc::gid_t::MAX;
+#[cfg(any(
+    target_os = "macos",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+fn peer_uid(stream: &UnixStream) -> Result<libc::uid_t, String> {
+    let mut uid: libc::uid_t = libc::uid_t::MAX;
+    let mut gid: libc::gid_t = libc::gid_t::MAX;
     // SAFETY: `stream` owns a valid open AF_UNIX fd; pointers are valid and aligned.
-    let rc = unsafe { libc::getpeereid(stream.as_raw_fd(), &mut peer_uid, &mut peer_gid) };
+    let rc = unsafe { libc::getpeereid(stream.as_raw_fd(), &mut uid, &mut gid) };
     if rc != 0 {
         return Err(format!(
             "failed to verify peer credentials via getpeereid: {}",
             io::Error::last_os_error()
         ));
     }
+    Ok(uid)
+}
+
+#[cfg(target_os = "linux")]
+fn peer_uid(stream: &UnixStream) -> Result<libc::uid_t, String> {
+    let mut cred = libc::ucred {
+        pid: 0,
+        uid: libc::uid_t::MAX,
+        gid: libc::gid_t::MAX,
+    };
+    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    // SAFETY: `stream` owns a valid open AF_UNIX fd; `cred` and `len` outlive getsockopt.
+    let rc = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&raw mut cred).cast::<libc::c_void>(),
+            &raw mut len,
+        )
+    };
+    if rc != 0 {
+        return Err(format!(
+            "failed to verify peer credentials via SO_PEERCRED: {}",
+            io::Error::last_os_error()
+        ));
+    }
+    if len as usize != std::mem::size_of::<libc::ucred>() {
+        return Err(format!(
+            "failed to verify peer credentials via SO_PEERCRED: unexpected ucred size {len}"
+        ));
+    }
+    Ok(cred.uid)
+}
+
+#[cfg(not(any(
+    target_os = "macos",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly",
+    target_os = "linux"
+)))]
+fn peer_uid(_stream: &UnixStream) -> Result<libc::uid_t, String> {
+    Err("peer credential verification is unsupported on this OS".to_owned())
+}
+
+fn verify_peer_uid(stream: &UnixStream) -> Result<(), String> {
+    let peer_uid = peer_uid(stream)?;
     let expected = current_euid();
     if peer_uid != expected {
         return Err(format!(

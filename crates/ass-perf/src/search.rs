@@ -111,14 +111,17 @@ pub fn rank_candidates(
     }
 
     let trimmed = query.trim();
-    let tokens: Vec<String> = trimmed
+    let token_strs: Vec<String> = trimmed
         .split_whitespace()
         .take(MAX_QUERY_TOKENS)
         .map(str::to_lowercase)
         .collect();
+    let tokens: Vec<Vec<char>> = token_strs.iter().map(|t| t.chars().collect()).collect();
+    let joined_chars: Option<Vec<char>> =
+        (token_strs.len() > 1).then(|| token_strs.join(" ").chars().collect());
 
     let mut ranked: Vec<(usize, RankedMatch)> = Vec::with_capacity(candidates.len().min(limit * 2));
-    let mut scratch: Vec<CharEntry> = Vec::with_capacity(128);
+    let mut scratch = SearchScratch::with_capacity(128);
 
     for (orig_idx, cand) in candidates.iter().enumerate() {
         if tokens.is_empty() {
@@ -135,7 +138,9 @@ pub fn rank_candidates(
             continue;
         }
 
-        let Some((text_score, ranges)) = score_tokens(&tokens, cand, &mut scratch) else {
+        let Some((text_score, ranges)) =
+            score_tokens(&tokens, joined_chars.as_deref(), cand, &mut scratch)
+        else {
             continue;
         };
 
@@ -211,52 +216,116 @@ fn extract_display_host(url: &str) -> &str {
     host.strip_prefix("www.").unwrap_or(host)
 }
 
+struct SearchScratch {
+    title: Vec<CharEntry>,
+    host: Vec<CharEntry>,
+    url: Vec<CharEntry>,
+    matched_indices: Vec<usize>,
+    ranges: Vec<[usize; 2]>,
+}
+
+impl SearchScratch {
+    fn with_capacity(cap: usize) -> Self {
+        Self {
+            title: Vec::with_capacity(cap),
+            host: Vec::with_capacity(cap),
+            url: Vec::with_capacity(cap),
+            matched_indices: Vec::with_capacity(MAX_QUERY_TOKENS),
+            ranges: Vec::with_capacity(MAX_QUERY_TOKENS),
+        }
+    }
+}
+
 fn score_tokens(
-    tokens: &[String],
+    tokens: &[Vec<char>],
+    joined: Option<&[char]>,
     cand: &SearchCandidate,
-    scratch: &mut Vec<CharEntry>,
+    scratch: &mut SearchScratch,
 ) -> Option<(f64, Vec<[usize; 2]>)> {
     let host = extract_display_host(&cand.url);
-    let mut total_score = 0.0;
-    let mut title_ranges: Vec<[usize; 2]> = Vec::new();
+    let mut token_scores = [0.0_f64; MAX_QUERY_TOKENS];
+    let mut checked_host_url = [false; MAX_QUERY_TOKENS];
+    scratch.ranges.clear();
 
-    // Bonus when the full multi-token query appears consecutively in title/host/url.
-    if tokens.len() > 1 {
-        let joined = tokens.join(" ");
-        if let Some((s, range)) = match_field(&joined, &cand.title, true, scratch) {
-            total_score += s * 0.35;
-            title_ranges.extend(range);
-        }
-    }
+    fill_char_entries(&cand.title, &mut scratch.title);
+    let mut host_ready = false;
+    let mut url_ready = false;
 
-    for tok in tokens {
-        let title_hit = match_field(tok, &cand.title, true, scratch);
-        let host_hit = match_field(tok, host, false, scratch);
-        let url_hit = match_field(tok, &cand.url, false, scratch);
+    for (i, tok) in tokens.iter().enumerate() {
+        if let Some(s) = match_entries(
+            tok,
+            &scratch.title,
+            Some(&mut scratch.ranges),
+            &mut scratch.matched_indices,
+        ) {
+            token_scores[i] = s;
+            continue;
+        }
 
-        let mut best_token_score: Option<f64> = None;
-        if let Some((s, ranges)) = title_hit {
-            best_token_score = Some(s);
-            title_ranges.extend(ranges);
+        if !host_ready {
+            fill_char_entries(host, &mut scratch.host);
+            host_ready = true;
         }
-        if let Some((s, _)) = host_hit {
-            let weighted = s * 0.96;
-            if best_token_score.is_none_or(|cur| weighted > cur) {
-                best_token_score = Some(weighted);
-            }
+        let host_hit = match_entries(tok, &scratch.host, None, &mut scratch.matched_indices);
+
+        if !url_ready {
+            fill_char_entries(&cand.url, &mut scratch.url);
+            url_ready = true;
         }
-        if let Some((s, _)) = url_hit {
+        let url_hit = match_entries(tok, &scratch.url, None, &mut scratch.matched_indices);
+
+        let mut best: Option<f64> = None;
+        if let Some(s) = host_hit {
+            best = Some(s * 0.96);
+        }
+        if let Some(s) = url_hit {
             let weighted = s * 0.78;
-            if best_token_score.is_none_or(|cur| weighted > cur) {
-                best_token_score = Some(weighted);
+            if best.is_none_or(|cur| weighted > cur) {
+                best = Some(weighted);
             }
         }
 
-        total_score += best_token_score?;
+        token_scores[i] = best?;
+        checked_host_url[i] = true;
     }
 
-    merge_ranges(&mut title_ranges);
-    Some((total_score, title_ranges))
+    // All tokens matched; check host/url for tokens that hit title in case they score higher.
+    let mut total_score = 0.0;
+    for (i, tok) in tokens.iter().enumerate() {
+        let mut best = token_scores[i];
+        if !checked_host_url[i] {
+            if !host_ready {
+                fill_char_entries(host, &mut scratch.host);
+                host_ready = true;
+            }
+            if let Some(s) = match_entries(tok, &scratch.host, None, &mut scratch.matched_indices) {
+                best = best.max(s * 0.96);
+            }
+            if !url_ready {
+                fill_char_entries(&cand.url, &mut scratch.url);
+                url_ready = true;
+            }
+            if let Some(s) = match_entries(tok, &scratch.url, None, &mut scratch.matched_indices) {
+                best = best.max(s * 0.78);
+            }
+        }
+        total_score += best;
+    }
+
+    // Bonus when the full multi-token query appears consecutively in title.
+    if let Some(joined_chars) = joined
+        && let Some(s) = match_entries(
+            joined_chars,
+            &scratch.title,
+            Some(&mut scratch.ranges),
+            &mut scratch.matched_indices,
+        )
+    {
+        total_score += s * 0.35;
+    }
+
+    merge_ranges(&mut scratch.ranges);
+    Some((total_score, scratch.ranges.clone()))
 }
 
 struct CharEntry {
@@ -266,21 +335,34 @@ struct CharEntry {
     utf16_end: usize,
 }
 
-fn match_field(
-    needle: &str,
-    haystack: &str,
-    collect_ranges: bool,
-    chars: &mut Vec<CharEntry>,
-) -> Option<(f64, Vec<[usize; 2]>)> {
-    if needle.is_empty() || haystack.is_empty() {
-        return None;
-    }
-
+fn fill_char_entries(haystack: &str, chars: &mut Vec<CharEntry>) {
     chars.clear();
+    if haystack.is_empty() {
+        return;
+    }
+    if haystack.is_ascii() {
+        let bytes = haystack.as_bytes();
+        let len = bytes.len().min(MAX_FUZZY_SCAN_CHARS);
+        chars.reserve(len);
+        for (i, &byte) in bytes[..len].iter().enumerate() {
+            let orig = byte as char;
+            chars.push(CharEntry {
+                lower: orig.to_ascii_lowercase(),
+                orig,
+                utf16_start: i,
+                utf16_end: i + 1,
+            });
+        }
+        return;
+    }
+    chars.reserve(haystack.len().min(MAX_FUZZY_SCAN_CHARS));
     let mut utf16_pos = 0usize;
     for orig in haystack.chars().take(MAX_FUZZY_SCAN_CHARS) {
-        let u16_len = orig.len_utf16();
-        let lower = orig.to_lowercase().next().unwrap_or(orig);
+        let (lower, u16_len) = if orig.is_ascii() {
+            (orig.to_ascii_lowercase(), 1)
+        } else {
+            (orig.to_lowercase().next().unwrap_or(orig), orig.len_utf16())
+        };
         chars.push(CharEntry {
             lower,
             orig,
@@ -289,13 +371,20 @@ fn match_field(
         });
         utf16_pos += u16_len;
     }
-    let needle_chars: Vec<char> = needle.chars().collect();
+}
+
+fn match_entries(
+    needle_chars: &[char],
+    chars: &[CharEntry],
+    ranges_out: Option<&mut Vec<[usize; 2]>>,
+    matched_indices: &mut Vec<usize>,
+) -> Option<f64> {
     if needle_chars.is_empty() || chars.is_empty() {
         return None;
     }
 
     // 1. Exact/substring match across char entries (exact full, prefix, word boundary, substring).
-    if let Some(match_start) = find_subslice(chars, &needle_chars) {
+    if let Some(match_start) = find_subslice(chars, needle_chars) {
         let match_end = match_start + needle_chars.len();
         let mut score = 120.0;
         if match_start == 0 && match_end == chars.len() {
@@ -311,29 +400,27 @@ fn match_field(
         score -= (match_start.min(40) as f64) * 0.8;
         score -= (chars.len() as f64) / 200.0;
 
-        let ranges = if collect_ranges {
-            vec![[
+        if let Some(out) = ranges_out {
+            out.push([
                 chars[match_start].utf16_start,
                 chars[match_end - 1].utf16_end,
-            ]]
-        } else {
-            Vec::new()
-        };
-        return Some((score, ranges));
+            ]);
+        }
+        return Some(score);
     }
 
     // 2. CamelCase initials / bounded fuzzy subsequence match.
-    let mut matched_indices: Vec<usize> = Vec::with_capacity(needle_chars.len());
+    matched_indices.clear();
     let mut scan = 0usize;
     let mut score = 40.0;
     let mut runs = 0usize;
     let mut boundary_hits = 0usize;
 
-    for &want in &needle_chars {
+    for &want in needle_chars {
         let mut found = None;
-        for (idx, entry) in chars.iter().enumerate().skip(scan) {
+        for (offset, entry) in chars[scan..].iter().enumerate() {
             if entry.lower == want {
-                found = Some(idx);
+                found = Some(scan + offset);
                 break;
             }
         }
@@ -378,21 +465,23 @@ fn match_field(
         return None;
     }
 
-    let ranges = if collect_ranges {
-        indices_to_utf16_ranges(chars, &matched_indices)
-    } else {
-        Vec::new()
-    };
-    Some((score, ranges))
+    if let Some(out) = ranges_out {
+        push_utf16_ranges(chars, matched_indices, out);
+    }
+    Some(score)
 }
 
 fn find_subslice(chars: &[CharEntry], needle: &[char]) -> Option<usize> {
-    if needle.len() > chars.len() {
+    if needle.is_empty() || needle.len() > chars.len() {
         return None;
     }
+    let first = needle[0];
     'outer: for start in 0..=chars.len() - needle.len() {
-        for (offset, &want) in needle.iter().enumerate() {
-            if chars[start + offset].lower != want {
+        if chars[start].lower != first {
+            continue;
+        }
+        for (offset, &want) in needle[1..].iter().enumerate() {
+            if chars[start + 1 + offset].lower != want {
                 continue 'outer;
             }
         }
@@ -422,20 +511,20 @@ fn is_word_end(chars: &[CharEntry], end_idx: usize) -> bool {
     next.is_whitespace() || matches!(next, '-' | '_' | '.' | '/' | ':' | '?' | '&' | '=' | '#')
 }
 
-fn indices_to_utf16_ranges(chars: &[CharEntry], indices: &[usize]) -> Vec<[usize; 2]> {
-    let mut ranges: Vec<[usize; 2]> = Vec::new();
+fn push_utf16_ranges(chars: &[CharEntry], indices: &[usize], out: &mut Vec<[usize; 2]>) {
+    let base = out.len();
     for &idx in indices {
         let start = chars[idx].utf16_start;
         let end = chars[idx].utf16_end;
-        if let Some(last) = ranges.last_mut()
+        if out.len() > base
+            && let Some(last) = out.last_mut()
             && last[1] == start
         {
             last[1] = end;
             continue;
         }
-        ranges.push([start, end]);
+        out.push([start, end]);
     }
-    ranges
 }
 
 fn merge_ranges(ranges: &mut Vec<[usize; 2]>) {
