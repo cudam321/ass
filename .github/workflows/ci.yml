@@ -90,8 +90,8 @@ jobs:
           node --version
           git ls-files -z -- '*.js' | xargs -0 -n 1 node --check
 
-  mac-offline-tests:
-    name: macOS probe and script tests
+  macos-checks:
+    name: macOS crates, probe, and script tests
     runs-on: macos-latest
     timeout-minutes: 25
     defaults:
@@ -112,6 +112,28 @@ jobs:
                     compile(source.read(), path, "exec")
             print(sys.version.split()[0], "compiled", len(sys.argv) - 1, "files")
         run: git ls-files -z -- '*.py' | xargs -0 /usr/bin/python3 -I -B -W error::SyntaxWarning -c "$COMPILE"
+
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --component rustfmt --component clippy --no-self-update
+          rustup run "$RUST_VERSION" rustc --version
+
+      - name: Format, clippy, and tests across all crates
+        run: |
+          for dir in . crates/ass-sync crates/ass-agent crates/ass-perf; do
+            echo "::group::Checking $dir"
+            (
+              set -euo pipefail
+              cd "$dir"
+              cargo "+$RUST_VERSION" fmt --check
+              cargo "+$RUST_VERSION" clippy --all-targets -- -D warnings
+              cargo "+$RUST_VERSION" test --locked
+            )
+            echo "::endgroup::"
+          done
+
+      - name: Build ass_mcp release binary
+        run: cargo "+$RUST_VERSION" build --release --locked --bin ass_mcp
 
       - name: Build and test window probe
         run: |
@@ -170,41 +192,6 @@ jobs:
       - name: Build ass_mcp release binary
         if: matrix.target.name == 'ass-mcp'
         working-directory: ${{ matrix.target.dir }}
-        run: cargo "+$RUST_VERSION" build --release --locked --bin ass_mcp
-
-  rust-crates-macos:
-    name: Rust crates (macos-latest)
-    runs-on: macos-latest
-    timeout-minutes: 25
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - name: Check out
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Rust toolchain
-        run: |
-          rustup toolchain install "$RUST_VERSION" --profile minimal --component rustfmt --component clippy --no-self-update
-          rustup run "$RUST_VERSION" rustc --version
-
-      - name: Format, clippy, and tests across all crates
-        run: |
-          for dir in . crates/ass-sync crates/ass-agent crates/ass-perf; do
-            echo "::group::Checking $dir"
-            (
-              set -euo pipefail
-              cd "$dir"
-              cargo "+$RUST_VERSION" fmt --check
-              cargo "+$RUST_VERSION" clippy --all-targets -- -D warnings
-              cargo "+$RUST_VERSION" test --locked
-            )
-            echo "::endgroup::"
-          done
-
-      - name: Build ass_mcp release binary
         run: cargo "+$RUST_VERSION" build --release --locked --bin ass_mcp
 
   webui-and-patches:
