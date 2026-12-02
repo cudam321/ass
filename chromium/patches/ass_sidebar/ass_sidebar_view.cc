@@ -8,6 +8,7 @@
 #include "chrome/browser/ass_sidebar/ass_peek_widget.h"
 #include "chrome/browser/ass_sidebar/ass_popover_widget.h"
 #include "chrome/browser/ass_sidebar/ass_popup_helpers.h"
+#include "chrome/browser/ass_sidebar/ass_wheel_monitor_mac.h"
 
 #include <algorithm>
 #include <cmath>
@@ -21,6 +22,7 @@
 #include "base/task/single_thread_task_runner.h"
 #include "base/timer/timer.h"
 #include "build/build_config.h"
+#include "chrome/browser/ass_webui/ass_spaces_store.h"
 #include "chrome/browser/ass_webui/ass_webui_controller.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/themes/theme_service_factory.h"
@@ -590,6 +592,7 @@ AssSidebarView::AssSidebarView(BrowserWindowInterface *browser)
 }
 
 AssSidebarView::~AssSidebarView() {
+  wheel_monitor_.reset();
   hover_collapse_timer_.Stop();
   hover_event_monitor_.reset();
   hover_event_observer_.reset();
@@ -621,6 +624,9 @@ void AssSidebarView::SetLibraryView(AssLibraryView *view) {
   library_view_ = view;
   if (library_view_) {
     library_view_->SetSidebarView(this);
+  }
+  if (wheel_monitor_) {
+    wheel_monitor_->SetLibraryView(library_view_);
   }
 }
 
@@ -865,6 +871,12 @@ void AssSidebarView::AddedToWidget() {
   web_delegate_.set_focus_manager(GetFocusManager());
   RefreshPalette();
   UpdateHoverMonitor();
+  if (!wheel_monitor_) {
+    wheel_monitor_ = std::make_unique<AssWheelMonitorMac>(this, library_view_);
+  } else {
+    wheel_monitor_->SetLibraryView(library_view_);
+  }
+  wheel_monitor_->Attach();
   MaybeShowWelcomeModal();
 }
 
@@ -886,6 +898,9 @@ void AssSidebarView::MaybeShowWelcomeModal() {
 }
 
 void AssSidebarView::RemovedFromWidget() {
+  if (wheel_monitor_) {
+    wheel_monitor_->Detach();
+  }
   hover_collapse_timer_.Stop();
   hover_event_monitor_.reset();
   hover_event_observer_.reset();
@@ -1093,7 +1108,9 @@ void AssSidebarView::BuildLayout() {
     ass_webui::SetLibrarySwipeCallback(
         wc, base::BindRepeating(&AssSidebarView::ForwardLibrarySwipe,
                                 weak_factory_.GetWeakPtr()));
-    wheel_observer_ = std::make_unique<AssWheelPhaseObserver>(wc);
+    ass_webui::SetTestWheelCallback(
+        wc, base::BindRepeating(&AssSidebarView::DispatchTestWheelEvent,
+                                weak_factory_.GetWeakPtr()));
     ass_webui::RegisterOpenModalCallback(
         browser_, base::BindRepeating(&AssSidebarView::OpenModal,
                                       weak_factory_.GetWeakPtr()));
@@ -1132,6 +1149,56 @@ void AssSidebarView::ForwardLibrarySwipe(const std::string &action,
   if (library_view_) {
     library_view_->HandleSwipe(action, progress, velocity);
   }
+}
+
+void AssSidebarView::DispatchTestWheelEvent(int phase,
+                                            int momentum_phase,
+                                            double scrolling_delta_x,
+                                            double scrolling_delta_y,
+                                            int widget_x,
+                                            int widget_y,
+                                            double timestamp_sec,
+                                            bool* consumed_out) {
+  const bool consumed =
+      wheel_monitor_ && wheel_monitor_->DispatchCGScrollForTest(
+                            phase, momentum_phase, scrolling_delta_x,
+                            scrolling_delta_y, widget_x, widget_y,
+                            timestamp_sec);
+  if (consumed_out) {
+    *consumed_out = consumed;
+  }
+}
+
+content::WebContents* AssSidebarView::GetWebContents() const {
+  return web_view_ ? web_view_->GetWebContents() : nullptr;
+}
+
+bool AssSidebarView::IsOnFirstSpace() const {
+  Profile* profile = browser_ ? browser_->GetProfile() : nullptr;
+  if (!profile || profile->IsOffTheRecord()) {
+    return false;
+  }
+  const PrefService* prefs = profile->GetPrefs();
+  if (!prefs) {
+    return false;
+  }
+  const base::ListValue spaces = ass_webui::LoadSpacesList(prefs);
+  if (spaces.empty()) {
+    return true;
+  }
+  const base::DictValue* first = spaces[0].GetIfDict();
+  const std::string* first_id = first ? first->FindString("id") : nullptr;
+  if (!first_id || first_id->empty()) {
+    return true;
+  }
+  const std::string active = prefs->GetString(ass_webui::kPrefActiveSpace);
+  return active.empty() || active == *first_id;
+}
+
+bool AssSidebarView::HasBlockingOverlay() const {
+  return AssModalWidget::IsOpenForBrowser(browser_) ||
+         AssPopoverWidget::IsOpenForBrowser(browser_) ||
+         AssCommandBarWidget::IsOpenForBrowser(browser_);
 }
 
 void AssSidebarView::RefreshPalette() {

@@ -63,7 +63,6 @@ AssLibraryView::AssLibraryView(BrowserWindowInterface* browser)
 
 AssLibraryView::~AssLibraryView() {
   spring_timer_.Stop();
-  wheel_observer_.reset();
   Observe(nullptr);
   if (web_view_) {
     views::WebView* old_wv = web_view_;
@@ -90,6 +89,10 @@ void AssLibraryView::SetSidebarView(AssSidebarView* sidebar) {
 
 bool AssLibraryView::IsRightSide() const {
   return sidebar_view_ && sidebar_view_->IsRightSide();
+}
+
+content::WebContents* AssLibraryView::GetWebContents() const {
+  return web_view_ ? web_view_->GetWebContents() : nullptr;
 }
 
 // static
@@ -160,7 +163,6 @@ void AssLibraryView::EnsureLoaded(const std::string& initial_tab) {
   ass_webui::SetLibrarySwipeCallback(
       wc, base::BindRepeating(&AssLibraryView::HandleSwipe,
                               weak_factory_.GetWeakPtr()));
-  wheel_observer_ = std::make_unique<AssWheelPhaseObserver>(wc);
 
   std::string url = "chrome://ass-library/?full=1";
   if (!initial_tab.empty()) {

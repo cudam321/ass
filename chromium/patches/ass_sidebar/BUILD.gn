@@ -24,6 +24,8 @@ source_set("ass_sidebar") {
     "ass_popup_helpers.h",
     "ass_sidebar_view.cc",
     "ass_sidebar_view.h",
+    "ass_wheel_monitor_mac.h",
+    "ass_wheel_monitor_mac.mm",
   ]
 
   deps = [

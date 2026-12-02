@@ -87,6 +87,8 @@ EXPECTED_SOURCES="
   $PATCH_ROOT/ass_sidebar/ass_peek_widget.cc
   $PATCH_ROOT/ass_sidebar/ass_popup_helpers.h
   $PATCH_ROOT/ass_sidebar/ass_popup_helpers.cc
+  $PATCH_ROOT/ass_sidebar/ass_wheel_monitor_mac.h
+  $PATCH_ROOT/ass_sidebar/ass_wheel_monitor_mac.mm
   $PATCH_ROOT/ass_webui/BUILD.gn
   $PATCH_ROOT/ass_webui/gen_assets.py
   $PATCH_ROOT/ass_webui/ass_chrome_handler.h
@@ -258,6 +260,8 @@ EXPECTED_DESTS="
   $CHROMIUM_SRC/chrome/browser/ass_sidebar/ass_peek_widget.cc
   $CHROMIUM_SRC/chrome/browser/ass_sidebar/ass_popup_helpers.h
   $CHROMIUM_SRC/chrome/browser/ass_sidebar/ass_popup_helpers.cc
+  $CHROMIUM_SRC/chrome/browser/ass_sidebar/ass_wheel_monitor_mac.h
+  $CHROMIUM_SRC/chrome/browser/ass_sidebar/ass_wheel_monitor_mac.mm
   $CHROMIUM_SRC/chrome/browser/ass_webui/BUILD.gn
   $CHROMIUM_SRC/chrome/browser/ass_webui/gen_assets.py
   $CHROMIUM_SRC/chrome/browser/ass_webui/ass_chrome_handler.h

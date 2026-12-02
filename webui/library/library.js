@@ -2343,31 +2343,39 @@
       if (ev.momentumPhase && ev.momentumPhase !== 'none') return;
 
       const phase = ev.phase || 'none';
+      if (phase === 'may_begin') return;
       const dx = Number(ev.dx) || 0;
       const dy = Number(ev.dy) || 0;
       const x = Number(ev.x) || 0;
       const y = Number(ev.y) || 0;
       const ts = Number(ev.ts) || performance.now();
+      const hasNativeRaw = Number.isFinite(ev.rawX);
+      const hasNativeVel = Number.isFinite(ev.velX);
       const spanW = Math.max(240, Math.min(window.innerWidth || 384, 480) * 0.8);
 
-      if (phase === 'may_begin' || phase === 'began') {
+      if (phase === 'began') {
         libSwipe.active = true;
         libSwipe.mode = 'undecided';
-        libSwipe.rawX = 0;
+        libSwipe.rawX = hasNativeRaw ? Number(ev.rawX) : 0;
         libSwipe.rawY = 0;
-        libSwipe.velX = 0;
+        libSwipe.velX = hasNativeVel ? Number(ev.velX) : 0;
         libSwipe.lastTs = ts;
         libSwipe.started = false;
-        if (phase === 'may_begin') return;
       }
       if (!libSwipe.active) return;
 
       if (phase === 'began' || phase === 'changed' || phase === 'stationary') {
-        const dtSec = Math.max(0.004, Math.min(0.08, (ts - libSwipe.lastTs) / 1000));
+        const dtSec = Math.max(0.006, Math.min(0.08, Math.max(ts - libSwipe.lastTs, 6) / 1000));
         libSwipe.lastTs = ts;
-        libSwipe.rawX += dx;
-        libSwipe.rawY += dy;
-        libSwipe.velX = libSwipe.velX * 0.55 + (dx / dtSec) * 0.45;
+        if (hasNativeRaw) {
+          libSwipe.rawX = Number(ev.rawX);
+        } else {
+          libSwipe.rawX += dx;
+          libSwipe.rawY += dy;
+        }
+        libSwipe.velX = hasNativeVel
+          ? Number(ev.velX)
+          : (libSwipe.velX * 0.55 + (dx / dtSec) * 0.45);
 
         if (libSwipe.mode === 'undecided') {
           if (Math.hypot(libSwipe.rawX, libSwipe.rawY) < 4) return;
@@ -2394,8 +2402,8 @@
 
       if (phase === 'ended' || phase === 'cancelled') {
         const wasClose = libSwipe.mode === 'close' && libSwipe.started;
-        const finalRawX = libSwipe.rawX;
-        const finalVelX = phase === 'cancelled' ? 0 : libSwipe.velX;
+        const finalRawX = hasNativeRaw ? Number(ev.rawX) : libSwipe.rawX;
+        const finalVelX = phase === 'cancelled' ? 0 : (hasNativeVel ? Number(ev.velX) : libSwipe.velX);
         libSwipe.active = false;
         libSwipe.mode = 'undecided';
         libSwipe.rawX = 0;

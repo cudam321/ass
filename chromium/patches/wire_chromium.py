@@ -2632,9 +2632,10 @@ constexpr int kAnimationDurationMs = 150;""",
       lib_bounds = gfx::Rect(lib_x, browser_params.visual_client_area.y(),
                              lib_w, browser_params.visual_client_area.height());
       if (ass_library_is_drawer) {
+        // Keep the live webpage width stable while sliding (zero 120 Hz Blink
+        // reflows); snap cleanly to `lib_w` once settled open.
         const int effective_inset =
-            ass_sidebar_w +
-            static_cast<int>(std::lround(ass_lib_p * (lib_w - ass_sidebar_w)));
+            (ass_lib_p >= 0.999f) ? lib_w : ass_sidebar_w;
         params.InsetHorizontal(std::max(0, effective_inset),
                                /*leading=*/!ass_sidebar_is_right);
       } else if (!ass_library_hide_contents && ass_sidebar_w > 0) {
@@ -2723,9 +2724,10 @@ constexpr int kAnimationDurationMs = 150;""",
       lib_bounds = gfx::Rect(lib_x, browser_params.visual_client_area.y(),
                              lib_w, browser_params.visual_client_area.height());
       if (ass_library_is_drawer) {
+        // Keep the live webpage width stable while sliding (zero 120 Hz Blink
+        // reflows); snap cleanly to `lib_w` once settled open.
         const int effective_inset =
-            ass_sidebar_w +
-            static_cast<int>(std::lround(ass_lib_p * (lib_w - ass_sidebar_w)));
+            (ass_lib_p >= 0.999f) ? lib_w : ass_sidebar_w;
         params.InsetHorizontal(std::max(0, effective_inset),
                                /*leading=*/!ass_sidebar_is_right);
       } else if (!ass_library_hide_contents && ass_sidebar_w > 0) {
@@ -2834,6 +2836,25 @@ constexpr int kAnimationDurationMs = 150;""",
             _tl_txt = "#include <cmath>\n" + _tl_txt
         with open(tabbed_layout_cc, "w", encoding="utf-8") as f:
             f.write(_tl_txt)
+    patch_once(
+        tabbed_layout_cc,
+        "const int effective_inset =\n            (ass_lib_p >= 0.999f) ? lib_w : ass_sidebar_w;",
+        """      if (ass_library_is_drawer) {
+        const int effective_inset =
+            ass_sidebar_w +
+            static_cast<int>(std::lround(ass_lib_p * (lib_w - ass_sidebar_w)));
+        params.InsetHorizontal(std::max(0, effective_inset),
+                               /*leading=*/!ass_sidebar_is_right);
+      }""",
+        """      if (ass_library_is_drawer) {
+        // Keep the live webpage width stable while sliding (zero 120 Hz Blink
+        // reflows); snap cleanly to `lib_w` once settled open.
+        const int effective_inset =
+            (ass_lib_p >= 0.999f) ? lib_w : ass_sidebar_w;
+        params.InsetHorizontal(std::max(0, effective_inset),
+                               /*leading=*/!ass_sidebar_is_right);
+      }""",
+    )
     patch_once(
         tabbed_layout_cc,
         "!ass_suppress_stock && layout_data_->tab_strip_type == TabStripType::kHorizontal",

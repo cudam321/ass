@@ -27,7 +27,6 @@ class WebView;
 namespace ass_sidebar {
 
 class AssSidebarView;
-class AssWheelPhaseObserver;
 
 // Pre-mounted, GPU-animated Library view inside `BrowserView`
 // (`chrome://ass-library/`).
@@ -74,7 +73,9 @@ class AssLibraryView : public views::View,
   void HandleSwipe(const std::string& action, double progress, double velocity);
 
   bool IsOpen() const { return is_open_; }
+  bool IsFullWidthMode() const { return full_width_mode_; }
   float open_progress() const { return open_progress_; }
+  content::WebContents* GetWebContents() const;
   bool IsPositionInWindowCaption(const gfx::Point& point) const;
 
   // views::View:
@@ -112,7 +113,6 @@ class AssLibraryView : public views::View,
   raw_ptr<AssSidebarView> sidebar_view_ = nullptr;
   raw_ptr<views::WebView> web_view_ = nullptr;
   raw_ptr<views::FocusManager> registered_focus_manager_ = nullptr;
-  std::unique_ptr<AssWheelPhaseObserver> wheel_observer_;
   AssChromeWebDelegate web_delegate_;
 
   bool loaded_ = false;

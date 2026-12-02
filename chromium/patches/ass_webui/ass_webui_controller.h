@@ -178,6 +178,10 @@ void NotifyWheelPhase(content::WebContents* web_contents,
                       const base::DictValue& phase_dict);
 void NotifyLibraryShow(content::WebContents* web_contents,
                        std::string_view tab);
+void SetTestWheelCallback(
+    content::WebContents* web_contents,
+    base::RepeatingCallback<
+        void(int, int, double, double, int, int, double, bool*)> cb);
 
 // Registers browser-scoped callbacks so system sheets open as real native
 // floating modals (`AssModalWidget`), sidebar controls open as real floating

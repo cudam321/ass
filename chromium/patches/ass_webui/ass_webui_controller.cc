@@ -282,6 +282,15 @@ void NotifyLibraryShow(content::WebContents *web_contents,
   }
 }
 
+void SetTestWheelCallback(
+    content::WebContents *web_contents,
+    base::RepeatingCallback<
+        void(int, int, double, double, int, int, double, bool *)> cb) {
+  if (auto *binding = EnsureChromeBinding(web_contents, nullptr)) {
+    binding->test_wheel_cb = std::move(cb);
+  }
+}
+
 void RegisterOpenModalCallback(
     BrowserWindowInterface *browser,
     base::RepeatingCallback<void(const std::string &, const std::string &)>

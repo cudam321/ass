@@ -38,10 +38,14 @@ class FocusManager;
 class WebView;
 }  // namespace views
 
+namespace content {
+class WebContents;
+}  // namespace content
+
 namespace ass_sidebar {
 
 class AssLibraryView;
-class AssWheelPhaseObserver;
+class AssWheelMonitorMac;
 
 inline constexpr char kPrefSidebarWidth[] = "ass.sidebar.width";
 inline constexpr char kPrefSidebarCollapsed[] = "ass.sidebar.collapsed";
@@ -148,6 +152,17 @@ class AssSidebarView : public views::View,
   void ForwardLibrarySwipe(const std::string& action,
                            double progress,
                            double velocity);
+  void DispatchTestWheelEvent(int phase,
+                              int momentum_phase,
+                              double scrolling_delta_x,
+                              double scrolling_delta_y,
+                              int widget_x,
+                              int widget_y,
+                              double timestamp_sec,
+                              bool* consumed_out);
+  content::WebContents* GetWebContents() const;
+  bool IsOnFirstSpace() const;
+  bool HasBlockingOverlay() const;
 
  private:
   class ResizeHandleView;
@@ -186,7 +201,7 @@ class AssSidebarView : public views::View,
 
   raw_ptr<views::WebView> web_view_ = nullptr;
   raw_ptr<ResizeHandleView> resize_handle_ = nullptr;
-  std::unique_ptr<AssWheelPhaseObserver> wheel_observer_;
+  std::unique_ptr<AssWheelMonitorMac> wheel_monitor_;
   std::optional<SkColor> blend_chrome_color_;
   AssChromeWebDelegate web_delegate_;
 

@@ -156,6 +156,7 @@ class AssChromeMessageHandler : public content::WebUIMessageHandler,
   void HandleSetDraggingTab(const base::ListValue& args);
   void HandlePreviewChromeBlend(const base::ListValue& args);
   void HandleLibrarySwipe(const base::ListValue& args);
+  void HandleTestWheelEvent(const base::ListValue& args);
   void HandleRunCommand(const base::ListValue& args);
 
   void HandleCmdkClose(const base::ListValue& args);

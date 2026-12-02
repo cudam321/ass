@@ -9,14 +9,10 @@
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/timer/timer.h"
-#include "content/public/browser/render_widget_host.h"
-#include "content/public/browser/render_widget_host_observer.h"
-#include "content/public/browser/web_contents_observer.h"
 #include "third_party/skia/include/core/SkColor.h"
 #include "ui/views/widget/widget.h"
 
 namespace content {
-class RenderFrameHost;
 class WebContents;
 }
 
@@ -62,44 +58,6 @@ class AssPopupRevealHelper {
   base::OneShotTimer fallback_timer_;
   bool revealed_ = false;
   base::WeakPtrFactory<AssPopupRevealHelper> weak_factory_{this};
-};
-
-// Observes native Chromium `blink::WebMouseWheelEvent` phases (`phase` vs
-// `momentum_phase`) on a WebUI `WebContents` and forwards real macOS trackpad
-// gesture lifecycle events to JS (`ass-wheel-phase`), enabling true 1:1
-// finger-tracked Space scrubbing and bidirectional Library swipe without
-// momentum bleed or timer hacks.
-class AssWheelPhaseObserver
-    : public content::WebContentsObserver,
-      public content::RenderWidgetHost::InputEventObserver,
-      public content::RenderWidgetHostObserver {
- public:
-  explicit AssWheelPhaseObserver(content::WebContents* web_contents);
-  ~AssWheelPhaseObserver() override;
-
-  AssWheelPhaseObserver(const AssWheelPhaseObserver&) = delete;
-  AssWheelPhaseObserver& operator=(const AssWheelPhaseObserver&) = delete;
-
-  // content::WebContentsObserver:
-  void RenderViewReady() override;
-  void RenderFrameHostChanged(content::RenderFrameHost* old_host,
-                              content::RenderFrameHost* new_host) override;
-  void WebContentsDestroyed() override;
-
-  // content::RenderWidgetHost::InputEventObserver:
-  void OnInputEvent(const content::RenderWidgetHost& host,
-                    const blink::WebInputEvent& event,
-                    InputEventSource source) override;
-
-  // content::RenderWidgetHostObserver:
-  void RenderWidgetHostDestroyed(content::RenderWidgetHost* host) override;
-
- private:
-  void AttachToCurrentHost();
-  void DetachFromHost();
-
-  raw_ptr<content::RenderWidgetHost> observed_host_ = nullptr;
-  bool horizontal_active_ = false;
 };
 
 }  // namespace ass_sidebar

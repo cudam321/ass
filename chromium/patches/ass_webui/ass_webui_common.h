@@ -54,6 +54,8 @@ struct ChromeBindingUserData : public base::SupportsUserData::Data {
   base::RepeatingCallback<void(const std::string&)> library_mode_cb;
   base::RepeatingCallback<void(const base::DictValue&)> wheel_phase_cb;
   base::RepeatingCallback<void(const std::string&)> library_show_cb;
+  base::RepeatingCallback<void(int, int, double, double, int, int, double, bool*)>
+      test_wheel_cb;
   std::string chrome_mode_override;
 };
 

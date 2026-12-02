@@ -9,6 +9,7 @@
 #endif
 
 #include <algorithm>
+#include <cstdlib>
 #include <utility>
 #include <vector>
 
@@ -160,6 +161,8 @@ void AssChromeMessageHandler::RegisterMessages() {
        &AssChromeMessageHandler::HandlePreviewChromeBlend},
       {"ass.chrome.librarySwipe",
        &AssChromeMessageHandler::HandleLibrarySwipe},
+      {"ass.chrome.testWheelEvent",
+       &AssChromeMessageHandler::HandleTestWheelEvent},
       {"ass.chrome.runCommand", &AssChromeMessageHandler::HandleRunCommand},
       {"ass.cmdk.close", &AssChromeMessageHandler::HandleCmdkClose},
       {"ass.cmdk.navigate", &AssChromeMessageHandler::HandleCmdkNavigate},
@@ -2445,6 +2448,38 @@ void AssChromeMessageHandler::HandleLibrarySwipe(const base::ListValue& args) {
   const double progress = d.FindDouble("progress").value_or(0.0);
   const double velocity = d.FindDouble("velocity").value_or(0.0);
   binding->library_swipe_cb.Run(*action, progress, velocity);
+}
+
+void AssChromeMessageHandler::HandleTestWheelEvent(
+    const base::ListValue& args) {
+  const char* allow = std::getenv("ASS_ALLOW_REMOTE_DEBUG");
+  if (!allow || std::string_view(allow) != "1") {
+    return;
+  }
+  AllowJavascript();
+  if (args.size() < 2 || !args[0].is_string() || !args[1].is_dict()) {
+    return;
+  }
+  const std::string callback_id = args[0].GetString();
+  content::WebContents* wc = web_ui() ? web_ui()->GetWebContents() : nullptr;
+  auto* binding = wc ? static_cast<ChromeBindingUserData*>(
+                           wc->GetUserData(kChromeBindingUserDataKey))
+                     : nullptr;
+  if (!binding || !binding->test_wheel_cb) {
+    ResolveJavascriptCallback(base::Value(callback_id), base::Value(false));
+    return;
+  }
+  const base::DictValue& d = args[1].GetDict();
+  const int phase = d.FindInt("phase").value_or(0);
+  const int mphase = d.FindInt("momentumPhase").value_or(0);
+  const double dx = d.FindDouble("scrollingDeltaX").value_or(0.0);
+  const double dy = d.FindDouble("scrollingDeltaY").value_or(0.0);
+  const int wx = d.FindInt("x").value_or(120);
+  const int wy = d.FindInt("y").value_or(240);
+  const double ts = d.FindDouble("ts").value_or(0.0);
+  bool consumed = false;
+  binding->test_wheel_cb.Run(phase, mphase, dx, dy, wx, wy, ts, &consumed);
+  ResolveJavascriptCallback(base::Value(callback_id), base::Value(consumed));
 }
 
 void AssChromeMessageHandler::HandleRunCommand(const base::ListValue& args) {
