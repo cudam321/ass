@@ -100,6 +100,7 @@ class AssLibraryView : public views::View,
   void ApplyWebBackground();
   void ApplyBorderForMode();
   void ApplyProgressVisuals();
+  void StartSpringLoop();
   void AnimateTo(float target, float initial_velocity = 0.0f);
   void StepSpring();
   void FinishSettledState();
@@ -125,6 +126,11 @@ class AssLibraryView : public views::View,
   float open_progress_ = 0.0f;
   float spring_target_ = 0.0f;
   float spring_velocity_ = 0.0f;
+  // Smoothly springs between 0.0 (384px Drawer) and 1.0 (Full-width Spaces)
+  // so toggling Library tabs physically pushes the webpage in/out at 120 Hz.
+  float width_mix_ = 1.0f;
+  float width_target_ = 1.0f;
+  float width_velocity_ = 0.0f;
   base::TimeTicks last_spring_tick_;
   base::RepeatingTimer spring_timer_;
 

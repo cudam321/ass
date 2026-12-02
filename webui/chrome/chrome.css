@@ -605,7 +605,7 @@ body[data-drag="tab"] .pinned-grid.is-drop-target .pin-tile { background: var(--
     0,
     0
   );
-  transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: none;
   will-change: transform;
 }
 .spaces-track.is-swiping,

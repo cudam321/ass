@@ -428,7 +428,9 @@ function render(next) {
   const slide = prev !== EMPTY_STATE && prev.chromeMode === state.chromeMode
     && prev.isPrivate === state.isPrivate && prev.activeSpaceId !== state.activeSpaceId;
   carousel.classList.toggle('is-single', paneSpaces(state).length <= 1);
-  if (wheelSwipe.phase !== 'swiping' && !nativeSwipe.active) alignCarousel(slide);
+  if (wheelSwipe.phase !== 'swiping' && !nativeSwipe.active && (!spaceSpring.raf || slide)) {
+    alignCarousel(slide);
+  }
   rendered = true;
   requestAnimationFrame(paintAllMarks);
 }
@@ -1383,9 +1385,15 @@ function endDrag() {
 }
 
 // ---- Space switching (Zen 1:1 finger-tracked scrub, color blend bridge,
-//      native macOS gesture phases, Library slide-in, footer, Ctrl+1..9) ----
-const SWIPE_SUCCESS_THRESHOLD = 0.25;
-const SWIPE_VELOCITY_WEIGHT = 0.5;
+//      native macOS gesture phases, 120 Hz spring, Library slide-in, Ctrl+1..9) ----
+const SWIPE_SCROLL_GAIN = 0.85;
+const SWIPE_SUCCESS_THRESHOLD = 0.20;
+const SWIPE_VELOCITY_WEIGHT = 0.50;
+const SPACE_SPRING_STIFFNESS = 1200;
+const SPACE_SPRING_DAMPING = 80;
+const SPACE_SPRING_MASS = 1.0;
+const RUBBER_STRENGTH = 0.35;
+const RUBBER_MAX_PX = 56;
 const WHEEL_START_PX = 6;
 const WHEEL_COMMIT_PX = 42;
 const WHEEL_PREVIEW_MAX_PX = 76;
@@ -1536,19 +1544,96 @@ function spaceIndex(id) {
   return Math.max(0, paneSpaces(state).findIndex((s) => s.id === id));
 }
 
-function alignCarousel(smooth) {
+const spaceSpring = {
+  pos: 0,
+  vel: 0,
+  target: 0,
+  raf: 0,
+  lastTs: 0,
+};
+
+function renderCarouselAtPos(pos) {
+  track.style.setProperty('--carousel-index', String(pos));
+  track.style.setProperty('--carousel-drag-x', '0px');
+}
+
+function positionStripAtFloat(posFloat) {
+  const btns = $$('.space-strip-btn', spaceStrip);
+  if (!btns.length) return;
+  const clamped = Math.max(0, Math.min(btns.length - 1, posFloat));
+  const lo = Math.floor(clamped);
+  const hi = Math.min(btns.length - 1, lo + 1);
+  const frac = clamped - lo;
+  updateSpaceStripSwipe(lo, hi, frac);
+}
+
+function stopSpaceSpring() {
+  if (spaceSpring.raf) {
+    cancelAnimationFrame(spaceSpring.raf);
+    spaceSpring.raf = 0;
+  }
+}
+
+function stepSpaceSpring(now) {
+  const dt = Math.max(0.001, Math.min(0.032, (now - spaceSpring.lastTs) / 1000));
+  spaceSpring.lastTs = now;
+  const disp = spaceSpring.pos - spaceSpring.target;
+  if (Math.abs(disp) <= 0.0008 && Math.abs(spaceSpring.vel) <= 0.005) {
+    spaceSpring.pos = spaceSpring.target;
+    spaceSpring.vel = 0;
+    spaceSpring.raf = 0;
+    track.classList.remove('is-swiping');
+    spaceStrip.classList.remove('is-swiping');
+    renderCarouselAtPos(spaceSpring.pos);
+    syncSpaceStrip(false);
+    return;
+  }
+  const accel =
+    (-SPACE_SPRING_STIFFNESS * disp - SPACE_SPRING_DAMPING * spaceSpring.vel) /
+    SPACE_SPRING_MASS;
+  spaceSpring.vel += accel * dt;
+  spaceSpring.pos += spaceSpring.vel * dt;
+  renderCarouselAtPos(spaceSpring.pos);
+  positionStripAtFloat(spaceSpring.pos);
+  spaceSpring.raf = requestAnimationFrame(stepSpaceSpring);
+}
+
+function animateSpaceSpringTo(targetIdx, initialVel = 0) {
+  spaceSpring.target = targetIdx;
+  if (reducedMotion.matches) {
+    stopSpaceSpring();
+    spaceSpring.pos = targetIdx;
+    spaceSpring.vel = 0;
+    track.classList.remove('is-swiping');
+    spaceStrip.classList.remove('is-swiping');
+    renderCarouselAtPos(targetIdx);
+    syncSpaceStrip(false);
+    return;
+  }
+  spaceSpring.vel = Math.max(-8, Math.min(8, initialVel));
+  track.classList.add('is-swiping');
+  spaceStrip.classList.add('is-swiping');
+  if (!spaceSpring.raf) {
+    spaceSpring.lastTs = performance.now();
+    spaceSpring.raf = requestAnimationFrame(stepSpaceSpring);
+  }
+}
+
+function alignCarousel(smooth, initialVel = null) {
   const i = spaceIndex(state.activeSpaceId);
   if (!smooth || reducedMotion.matches) {
+    stopSpaceSpring();
+    spaceSpring.pos = i;
+    spaceSpring.target = i;
+    spaceSpring.vel = 0;
     track.classList.add('is-instant');
-    track.style.setProperty('--carousel-index', String(i));
-    track.style.setProperty('--carousel-drag-x', '0px');
+    renderCarouselAtPos(i);
     void track.offsetWidth;
     track.classList.remove('is-instant');
     return;
   }
   track.classList.remove('is-instant');
-  track.style.setProperty('--carousel-index', String(i));
-  track.style.setProperty('--carousel-drag-x', '0px');
+  animateSpaceSpringTo(i, initialVel !== null ? initialVel : spaceSpring.vel);
 }
 
 function unlockWheelSwipe() {
@@ -1593,10 +1678,10 @@ function commitWheelSwipe(dir) {
   }
 }
 
-function requestSpace(id, slide = true) {
+function requestSpace(id, slide = true, initialVel = null) {
   if (!spaceById(id)) return;
   if (id === state.activeSpaceId) {
-    alignCarousel(slide);
+    alignCarousel(slide, initialVel);
     return;
   }
   clearTimeout(pendingSpace && pendingSpace.timer);
@@ -1612,8 +1697,8 @@ function requestSpace(id, slide = true) {
   };
   state = { ...state, activeSpaceId: id };
   lastJson = '';
+  alignCarousel(slide, initialVel);
   renderSpaceSwitchers(slide);
-  alignCarousel(slide);
   send('ass.chrome.selectSpace', { id });
 }
 
@@ -1695,6 +1780,7 @@ function onNativeWheelPhase(ev) {
       nativeSwipe.mode = 'vertical';
       return;
     }
+    stopSpaceSpring();
     if (blendAnimRaf) {
       cancelAnimationFrame(blendAnimRaf);
       blendAnimRaf = 0;
@@ -1785,15 +1871,18 @@ function onNativeWheelPhase(ev) {
 
     const canPrev = curIdx > 0;
     const canNext = curIdx < list.length - 1;
-    let clampedScrollX = nativeSwipe.rawX;
+    let clampedScrollX = nativeSwipe.rawX * SWIPE_SCROLL_GAIN;
     if (clampedScrollX < 0 && !canPrev) {
-      clampedScrollX = rubberBand(clampedScrollX, 56, 0.35);
+      clampedScrollX = rubberBand(clampedScrollX, RUBBER_MAX_PX, RUBBER_STRENGTH);
     } else if (clampedScrollX > 0 && !canNext) {
-      clampedScrollX = rubberBand(clampedScrollX, 56, 0.35);
+      clampedScrollX = rubberBand(clampedScrollX, RUBBER_MAX_PX, RUBBER_STRENGTH);
     } else {
       clampedScrollX = Math.max(-stripW, Math.min(stripW, clampedScrollX));
     }
-    track.style.setProperty('--carousel-drag-x', `${Math.round(-clampedScrollX)}px`);
+    spaceSpring.pos = curIdx + clampedScrollX / stripW;
+    spaceSpring.target = spaceSpring.pos;
+    spaceSpring.vel = 0;
+    renderCarouselAtPos(spaceSpring.pos);
 
     // Live per-Space color blend bridge + 1:1 bottom Space icon strip tracking!
     const dir = clampedScrollX > 0 ? 1 : (clampedScrollX < 0 ? -1 : 0);
@@ -1853,25 +1942,24 @@ function onNativeWheelPhase(ev) {
     }
 
     if (mode === 'spaces') {
-      track.classList.remove('is-swiping');
-      spaceStrip.classList.remove('is-swiping');
-      const amount = Math.max(-1, Math.min(1, finalRawX / stripW));
-      const velNorm = Math.max(-6, Math.min(6, finalVelX / stripW));
+      const effRawX = finalRawX * SWIPE_SCROLL_GAIN;
+      const effVelX = finalVelX * SWIPE_SCROLL_GAIN;
+      const amount = Math.max(-1, Math.min(1, effRawX / stripW));
+      const velNorm = Math.max(-6, Math.min(6, effVelX / stripW));
       const score = phase === 'cancelled' ? 0 : (amount + velNorm * SWIPE_VELOCITY_WEIGHT);
       let dir = 0;
-      if (finalRawX > 0 && score >= SWIPE_SUCCESS_THRESHOLD && curIdx < list.length - 1) {
+      if (effRawX > 0 && score >= SWIPE_SUCCESS_THRESHOLD && curIdx < list.length - 1) {
         dir = 1;
-      } else if (finalRawX < 0 && score <= -SWIPE_SUCCESS_THRESHOLD && curIdx > 0) {
+      } else if (effRawX < 0 && score <= -SWIPE_SUCCESS_THRESHOLD && curIdx > 0) {
         dir = -1;
       }
 
       if (dir !== 0 && list[curIdx + dir]) {
         animateColorBlendTo(1, false);
-        requestSpace(list[curIdx + dir].id, true);
+        requestSpace(list[curIdx + dir].id, true, velNorm);
       } else {
         animateColorBlendTo(0, true);
-        alignCarousel(true);
-        syncSpaceStrip(true);
+        alignCarousel(true, velNorm);
       }
     }
   }
@@ -1996,7 +2084,7 @@ function renderSpaceSwitchers(smoothStrip = false) {
   }
   syncList(spaceStrip, state.spaces, () => createSpaceButton('space-strip-btn'), updateSpaceButton, '.space-strip-btn');
   syncList(spaceDots, state.spaces, () => createSpaceButton('space-dot-btn'), updateSpaceButton);
-  if (!nativeSwipe.active) {
+  if (!nativeSwipe.active && !spaceSpring.raf) {
     syncSpaceStrip(smoothStrip);
   }
   const cur = spaceById(shown) || state.spaces[0];

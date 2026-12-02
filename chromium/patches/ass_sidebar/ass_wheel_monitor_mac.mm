@@ -23,6 +23,8 @@ namespace ass_sidebar {
 
 namespace {
 
+constexpr double kScrollGain = 0.85;
+constexpr double kLibSwipeRatio = 0.85;
 constexpr double kAxisLockDistancePx = 4.0;
 constexpr double kVerticalDominanceRatio = 1.1;
 constexpr double kPauseVelocityDecayMs = 60.0;
@@ -172,9 +174,13 @@ struct AssWheelMonitorMac::Impl {
     const NSEventPhase phase = [event phase];
     const NSEventPhase mphase = [event momentumPhase];
 
-    // 1. Momentum tail: strictly swallow horizontal gesture inertia so it can
-    //    never trigger a second Space switch or leak into vertical scroll.
-    if (mphase != NSEventPhaseNone) {
+    // 1. Pure momentum tail (no active finger phase): strictly swallow
+    //    horizontal gesture inertia so it can never trigger a second Space
+    //    switch or leak into vertical scroll. If a real finger phase
+    //    (`MayBegin`, `Began`, `Changed`) arrives on the same event as
+    //    `momentumPhase == Cancelled/Ended`, the new finger swipe ALWAYS wins
+    //    immediately at 0ms so rapid back-to-back multi-swipes are never blocked.
+    if (phase == NSEventPhaseNone && mphase != NSEventPhaseNone) {
       if (consume_momentum) {
         if (mphase == NSEventPhaseEnded || mphase == NSEventPhaseCancelled) {
           consume_momentum = false;
@@ -301,7 +307,8 @@ struct AssWheelMonitorMac::Impl {
             lib_mode = LibrarySwipeMode::kOpen;
             library->HandleSwipe("start", 0.0, 0.0);
           }
-          const double lib_p = toward_lib_x / (strip_w * 0.85);
+          const double lib_p =
+              (toward_lib_x * kScrollGain) / (strip_w * kLibSwipeRatio);
           library->HandleSwipe("progress", lib_p, 0.0);
           NotifySidebarLibProgress(sidebar, lib_p);
           return nil;
@@ -367,8 +374,9 @@ struct AssWheelMonitorMac::Impl {
         }
         const double span_w = std::max(
             240.0,
-            std::min(static_cast<double>(library->width()), 480.0) * 0.8);
-        const double progress = 1.0 - close_delta / span_w;
+            std::min(static_cast<double>(library->width()), 460.0) *
+                kLibSwipeRatio);
+        const double progress = 1.0 - (close_delta * kScrollGain) / span_w;
         library->HandleSwipe("progress", progress, 0.0);
         return nil;
       }
@@ -391,19 +399,21 @@ struct AssWheelMonitorMac::Impl {
               std::max(180.0, static_cast<double>(sidebar->width()));
           const double toward_lib_x = right_side ? raw_x : -raw_x;
           const double toward_lib_vel = right_side ? final_vel : -final_vel;
-          library->HandleSwipe(cancelled ? "cancel" : "end",
-                               toward_lib_x / (strip_w * 0.85),
-                               toward_lib_vel / (strip_w * 0.85));
+          library->HandleSwipe(
+              cancelled ? "cancel" : "end",
+              (toward_lib_x * kScrollGain) / (strip_w * kLibSwipeRatio),
+              (toward_lib_vel * kScrollGain) / (strip_w * kLibSwipeRatio));
           NotifySidebarLibProgress(sidebar, 0.0);
         } else if (lib_mode == LibrarySwipeMode::kClose) {
           const double span_w = std::max(
               240.0,
-              std::min(static_cast<double>(library->width()), 480.0) * 0.8);
+              std::min(static_cast<double>(library->width()), 460.0) *
+                  kLibSwipeRatio);
           const double close_delta = right_side ? -raw_x : raw_x;
           const double close_vel = right_side ? final_vel : -final_vel;
           library->HandleSwipe(cancelled ? "cancel" : "end",
-                               1.0 - close_delta / span_w,
-                               close_vel / span_w);
+                               1.0 - (close_delta * kScrollGain) / span_w,
+                               (close_vel * kScrollGain) / span_w);
         }
       } else if (sidebar_started && sidebar->GetWebContents()) {
         ass_webui::NotifyWheelPhase(

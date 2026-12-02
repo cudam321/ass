@@ -40,12 +40,12 @@ namespace ass_sidebar {
 
 namespace {
 
-// Zen Library spring parameters (`ZenLibrary.mjs`).
+// Library spring & swipe commit parameters.
 constexpr float kSpringStiffness = 720.0f;
 constexpr float kSpringDamping = 47.0f;
 constexpr float kSpringMass = 1.2f;
-constexpr float kSwipeSuccessThreshold = 0.25f;
-constexpr float kSwipeVelocityContribution = 0.5f;
+constexpr float kSwipeSuccessThreshold = 0.20f;
+constexpr float kSwipeVelocityContribution = 0.50f;
 constexpr float kRubberBandDimension = 0.2f;
 constexpr float kRubberBandConstant = 0.08f;
 
@@ -190,6 +190,12 @@ void AssLibraryView::Open(const std::string& query) {
   if (!tab.empty()) {
     full_width_mode_ = (tab == "spaces");
   }
+  const float want_width = full_width_mode_ ? 1.0f : 0.0f;
+  width_target_ = want_width;
+  if (!GetVisible() || open_progress_ < 0.02f) {
+    width_mix_ = want_width;
+    width_velocity_ = 0.0f;
+  }
   const bool was_loaded = loaded_;
   EnsureLoaded(tab.empty() ? (full_width_mode_ ? "spaces" : "history") : tab);
   ApplyBorderForMode();
@@ -232,6 +238,9 @@ void AssLibraryView::CloseImmediate() {
   open_progress_ = 0.0f;
   spring_target_ = 0.0f;
   spring_velocity_ = 0.0f;
+  width_mix_ = full_width_mode_ ? 1.0f : 0.0f;
+  width_target_ = width_mix_;
+  width_velocity_ = 0.0f;
   SetID(0);
   RestoreSidebarVisuals();
   const bool was_visible = GetVisible();
@@ -257,7 +266,14 @@ void AssLibraryView::SetLayoutMode(const std::string& mode) {
     return;
   }
   full_width_mode_ = want_full;
+  width_target_ = want_full ? 1.0f : 0.0f;
   ApplyBorderForMode();
+  if (!GetVisible() || open_progress_ <= 0.001f) {
+    width_mix_ = width_target_;
+    width_velocity_ = 0.0f;
+    return;
+  }
+  StartSpringLoop();
   ApplyProgressVisuals();
 }
 
@@ -283,7 +299,14 @@ void AssLibraryView::HandleSwipe(const std::string& action,
       ass_webui::NotifyLibraryShow(web_view_->GetWebContents(), "");
     }
     SetVisible(true);
-    open_progress_ = swipe_started_open_ ? 1.0f : 0.02f;
+    if (!swipe_started_open_) {
+      width_target_ = full_width_mode_ ? 1.0f : 0.0f;
+      if (open_progress_ < 0.02f) {
+        width_mix_ = width_target_;
+        width_velocity_ = 0.0f;
+        open_progress_ = 0.02f;
+      }
+    }
     ApplyProgressVisuals();
     return;
   }
@@ -345,21 +368,31 @@ void AssLibraryView::HandleSwipe(const std::string& action,
   }
 }
 
+void AssLibraryView::StartSpringLoop() {
+  if (!spring_timer_.IsRunning()) {
+    last_spring_tick_ = base::TimeTicks::Now();
+    spring_timer_.Start(
+        FROM_HERE, base::Milliseconds(8),
+        base::BindRepeating(&AssLibraryView::StepSpring,
+                            weak_factory_.GetWeakPtr()));
+  }
+}
+
 void AssLibraryView::AnimateTo(float target, float initial_velocity) {
   spring_target_ = std::clamp(target, 0.0f, 1.0f);
   spring_velocity_ = initial_velocity;
-  if (std::abs(open_progress_ - spring_target_) < 0.002f &&
-      std::abs(spring_velocity_) < 0.05f) {
+  const bool open_done = std::abs(open_progress_ - spring_target_) < 0.002f &&
+                         std::abs(spring_velocity_) < 0.05f;
+  const bool width_done = std::abs(width_mix_ - width_target_) < 0.002f &&
+                          std::abs(width_velocity_) < 0.05f;
+  if (open_done && width_done) {
     open_progress_ = spring_target_;
+    width_mix_ = width_target_;
     FinishSettledState();
     return;
   }
   SetVisible(true);
-  last_spring_tick_ = base::TimeTicks::Now();
-  spring_timer_.Start(
-      FROM_HERE, base::Milliseconds(8),
-      base::BindRepeating(&AssLibraryView::StepSpring,
-                          weak_factory_.GetWeakPtr()));
+  StartSpringLoop();
   ApplyProgressVisuals();
 }
 
@@ -370,19 +403,37 @@ void AssLibraryView::StepSpring() {
       0.032f);
   last_spring_tick_ = now;
 
-  // Semi-implicit Euler integration of Zen's critically-damped spring.
-  const float displacement = open_progress_ - spring_target_;
-  const float accel =
-      (-kSpringStiffness * displacement - kSpringDamping * spring_velocity_) /
+  // Semi-implicit Euler integration of Zen's critically-damped springs for
+  // both open/close slide and Drawer <-> Full-width push morphing.
+  const float open_disp = open_progress_ - spring_target_;
+  const float open_accel =
+      (-kSpringStiffness * open_disp - kSpringDamping * spring_velocity_) /
       kSpringMass;
-  spring_velocity_ += accel * dt;
+  spring_velocity_ += open_accel * dt;
   open_progress_ += spring_velocity_ * dt;
 
-  if (std::abs(open_progress_ - spring_target_) < 0.002f &&
-      std::abs(spring_velocity_) < 0.03f) {
-    spring_timer_.Stop();
+  const float width_disp = width_mix_ - width_target_;
+  const float width_accel =
+      (-kSpringStiffness * width_disp - kSpringDamping * width_velocity_) /
+      kSpringMass;
+  width_velocity_ += width_accel * dt;
+  width_mix_ += width_velocity_ * dt;
+
+  const bool open_done = std::abs(open_progress_ - spring_target_) < 0.002f &&
+                         std::abs(spring_velocity_) < 0.03f;
+  const bool width_done = std::abs(width_mix_ - width_target_) < 0.002f &&
+                          std::abs(width_velocity_) < 0.03f;
+  if (open_done) {
     open_progress_ = spring_target_;
     spring_velocity_ = 0.0f;
+  }
+  if (width_done) {
+    width_mix_ = width_target_;
+    width_velocity_ = 0.0f;
+  }
+
+  if (open_done && width_done) {
+    spring_timer_.Stop();
     FinishSettledState();
     return;
   }
@@ -424,17 +475,19 @@ void AssLibraryView::RestoreSidebarVisuals() {
 
 void AssLibraryView::ApplyProgressVisuals() {
   const float clamped = std::clamp(open_progress_, 0.0f, 1.0f);
+  const float width_clamped = std::clamp(width_mix_, 0.0f, 1.0f);
   const bool settled_full = full_width_mode_ && !is_swiping_ &&
-                            !spring_timer_.IsRunning() && clamped >= 0.999f;
+                            !spring_timer_.IsRunning() && clamped >= 0.999f &&
+                            width_clamped >= 0.999f;
   const int next_id =
       (clamped <= 0.001f && !is_swiping_ && !spring_timer_.IsRunning())
           ? 0
           : (settled_full ? 2 : 1);
   SetID(next_id);
 
-  // Slide Library in/out by updating its real BrowserView x-position at constant
-  // width (via BrowserViewTabbedLayoutImpl -> NativeViewHostMac::ShowWidget),
-  // so RenderWidgetHostViewMac actually moves at 120 Hz with zero Blink reflow.
+  // Slide Library in/out and push the live webpage across the window by
+  // updating real BrowserView x-positions (via BrowserViewTabbedLayoutImpl ->
+  // NativeViewHostMac::ShowWidget) at 120 Hz with zero webpage Blink reflow.
   if (parent()) {
     parent()->InvalidateLayout();
   }
@@ -448,11 +501,15 @@ void AssLibraryView::ApplyProgressVisuals() {
 
 gfx::Size AssLibraryView::CalculatePreferredSize(
     const views::SizeBounds& available_size) const {
-  const int permille =
+  const int width_permille =
+      static_cast<int>(std::lround(std::clamp(width_mix_, 0.0f, 1.0f) *
+                                   1000.0f));
+  const int open_permille =
       static_cast<int>(std::lround(std::clamp(open_progress_, 0.0f, 1.0f) *
                                    1000.0f));
-  // width == 0 signals Full-width (`Spaces`), width > 0 signals Drawer mode.
-  return gfx::Size(full_width_mode_ ? 0 : kDrawerWidth, permille);
+  // width = 0..1000 (0 = 384px Drawer, 1000 = Full-width Spaces),
+  // height = 0..1000 (0 = Closed, 1000 = Open).
+  return gfx::Size(width_permille, open_permille);
 }
 
 void AssLibraryView::Layout(PassKey) {

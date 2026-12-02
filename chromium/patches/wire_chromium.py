@@ -2546,9 +2546,125 @@ constexpr int kAnimationDurationMs = 150;""",
   }""",
     )
 
-    # Upgrade BrowserViewTabbedLayoutImpl to support Drawer-beside-webpage +
-    # animated Full-width Library (idempotent for fresh and already-patched trees).
-    _lib_layout_new = """  // Ass Library layout v3: supports 120 Hz x-sliding 384px Drawer (live
+    # Upgrade BrowserViewTabbedLayoutImpl to Zen Push Library layout v4:
+    # Library slides in from the sidebar edge and physically pushes
+    # `multi_contents_view` to the opposite side at constant width (zero
+    # overlay, zero Blink reflow, smooth 120 Hz Drawer <-> Full-width morph).
+    _lib_layout_v4 = """  // Ass Library layout v4 (Zen Push): Library slides in from the sidebar edge
+  // and physically pushes `multi_contents_view` (the live webpage) to the
+  // opposite side at constant width (zero Blink reflow, zero overlay).
+  const bool ass_library_active =
+      IsParentedToAndVisible(views().ass_library_view, views().browser_view);
+  const gfx::Size ass_lib_pref =
+      ass_library_active ? views().ass_library_view->GetPreferredSize()
+                         : gfx::Size();
+  const int ass_lib_id =
+      ass_library_active ? views().ass_library_view->GetID() : 0;
+  const float ass_lib_width_mix =
+      ass_library_active
+          ? std::clamp(ass_lib_pref.width() / 1000.0f, 0.0f, 1.0f)
+          : 0.0f;
+  const float ass_lib_p =
+      ass_library_active
+          ? std::clamp(ass_lib_pref.height() / 1000.0f, 0.0f, 1.0f)
+          : 0.0f;
+  const bool ass_library_is_drawer =
+      ass_library_active && ass_lib_width_mix < 0.999f;
+  const bool ass_library_hide_contents =
+      ass_library_active && ass_lib_id == 2;
+
+  bool ass_sidebar_active = false;
+  bool ass_chrome_is_top = false;
+  bool ass_sidebar_is_right = false;
+  int ass_sidebar_w = 0;
+  gfx::Rect ass_sidebar_base_bounds;
+  if (IsParentedTo(views().ass_sidebar_view, views().browser_view)) {
+    const gfx::Size ass_pref = views().ass_sidebar_view->GetPreferredSize();
+    if (ass_pref.width() > 0 && params.visual_client_area.width() > ass_pref.width() + 240) {
+      ass_sidebar_active = true;
+      ass_sidebar_w = ass_pref.width();
+      ass_sidebar_is_right = views().ass_sidebar_view->GetID() == 2;
+      const int ass_x = ass_sidebar_is_right
+                            ? params.visual_client_area.right() - ass_pref.width()
+                            : params.visual_client_area.x();
+      ass_sidebar_base_bounds = gfx::Rect(ass_x,
+                                          params.visual_client_area.y(),
+                                          ass_pref.width(),
+                                          params.visual_client_area.height());
+      // Always reserve sidebar_w so the webpage keeps its natural width;
+      // Library pushes it horizontally via `ass_library_push_x` with zero reflow.
+      params.InsetHorizontal(ass_pref.width(), /*leading=*/!ass_sidebar_is_right);
+      needs_exclusion = false;
+    } else if (ass_pref.height() > 0 && params.visual_client_area.height() > ass_pref.height() + 120) {
+      ass_sidebar_active = true;
+      ass_chrome_is_top = true;
+      ass_sidebar_base_bounds = gfx::Rect(params.visual_client_area.x(),
+                                          params.visual_client_area.y(),
+                                          params.visual_client_area.width(),
+                                          ass_pref.height());
+      if (!ass_library_active) {
+        params.SetTop(ass_sidebar_base_bounds.bottom());
+      }
+      needs_exclusion = false;
+    } else {
+      layout.AddChild(views().ass_sidebar_view, gfx::Rect(), false);
+    }
+  }
+
+  int ass_library_push_x = 0;
+  bool ass_library_hide_sidebar = false;
+  if (IsParentedTo(views().ass_library_view, views().browser_view)) {
+    gfx::Rect lib_bounds;
+    if (ass_library_active) {
+      const int client_w = browser_params.visual_client_area.width();
+      const int drawer_w = std::min(384, std::max(320, client_w / 2));
+      const int lib_w = static_cast<int>(
+          std::lround(drawer_w + (client_w - drawer_w) * ass_lib_width_mix));
+      const int lib_vis = std::clamp(
+          static_cast<int>(std::lround(lib_w * ass_lib_p)), 1, lib_w);
+      const int lib_x = ass_sidebar_is_right
+                            ? browser_params.visual_client_area.right() - lib_vis
+                            : browser_params.visual_client_area.x() + lib_vis - lib_w;
+      lib_bounds = gfx::Rect(lib_x, browser_params.visual_client_area.y(),
+                             lib_w, browser_params.visual_client_area.height());
+
+      const int base_inset = ass_chrome_is_top ? 0 : ass_sidebar_w;
+      const int blend_span =
+          (base_inset > 0)
+              ? std::max(base_inset + 1,
+                         std::min(drawer_w,
+                                  static_cast<int>(std::lround(base_inset * 1.35f))))
+              : 1;
+      const float sidebar_rem_frac =
+          (base_inset > 0)
+              ? std::clamp(1.0f - static_cast<float>(lib_vis) /
+                                      static_cast<float>(blend_span),
+                           0.0f, 1.0f)
+              : 0.0f;
+      const int target_contents_inset =
+          lib_vis + static_cast<int>(std::lround(base_inset * sidebar_rem_frac));
+      ass_library_push_x = std::max(0, target_contents_inset - base_inset);
+      ass_library_hide_sidebar =
+          (ass_chrome_is_top ? ass_lib_p >= 0.999f : sidebar_rem_frac <= 0.001f);
+      needs_exclusion = false;
+    }
+    layout.AddChild(views().ass_library_view, lib_bounds, ass_library_active);
+  }
+
+  if (ass_sidebar_active &&
+      IsParentedTo(views().ass_sidebar_view, views().browser_view)) {
+    gfx::Rect shifted_sidebar = ass_sidebar_base_bounds;
+    if (!ass_chrome_is_top && ass_library_push_x > 0) {
+      shifted_sidebar.Offset(
+          ass_sidebar_is_right ? -ass_library_push_x : ass_library_push_x, 0);
+    }
+    layout.AddChild(views().ass_sidebar_view,
+                    ass_library_hide_sidebar ? gfx::Rect() : shifted_sidebar,
+                    !ass_library_hide_sidebar);
+  }
+
+  const bool ass_suppress_stock = ass_sidebar_active || ass_library_active;"""
+    _lib_layout_v3 = """  // Ass Library layout v3: supports 120 Hz x-sliding 384px Drawer (live
   // webpage visible on right) and edge-to-edge Full-width Spaces board without
   // ui::Layer transforms (which NativeViewHostMac ignores/clips).
   const bool ass_library_active =
@@ -2823,38 +2939,21 @@ constexpr int kAnimationDurationMs = 150;""",
   }"""
     with open(tabbed_layout_cc, "r", encoding="utf-8") as f:
         _tl_txt = f.read()
-    if "// Ass Library layout v3:" not in _tl_txt:
-        if _lib_layout_v2 in _tl_txt:
-            _tl_txt = _tl_txt.replace(_lib_layout_v2, _lib_layout_new, 1)
+    if "// Ass Library layout v4 (Zen Push):" not in _tl_txt:
+        if _lib_layout_v3 in _tl_txt:
+            _tl_txt = _tl_txt.replace(_lib_layout_v3, _lib_layout_v4, 1)
+        elif _lib_layout_v2 in _tl_txt:
+            _tl_txt = _tl_txt.replace(_lib_layout_v2, _lib_layout_v4, 1)
         elif _lib_layout_v1 in _tl_txt:
-            _tl_txt = _tl_txt.replace(_lib_layout_v1, _lib_layout_new, 1)
+            _tl_txt = _tl_txt.replace(_lib_layout_v1, _lib_layout_v4, 1)
         elif _lib_layout_fresh in _tl_txt:
-            _tl_txt = _tl_txt.replace(_lib_layout_fresh, _lib_layout_new, 1)
+            _tl_txt = _tl_txt.replace(_lib_layout_fresh, _lib_layout_v4, 1)
         else:
             raise RuntimeError(f"Cannot locate ass sidebar/library layout block in {tabbed_layout_cc}")
         if "#include <cmath>" not in _tl_txt:
             _tl_txt = "#include <cmath>\n" + _tl_txt
         with open(tabbed_layout_cc, "w", encoding="utf-8") as f:
             f.write(_tl_txt)
-    patch_once(
-        tabbed_layout_cc,
-        "const int effective_inset =\n            (ass_lib_p >= 0.999f) ? lib_w : ass_sidebar_w;",
-        """      if (ass_library_is_drawer) {
-        const int effective_inset =
-            ass_sidebar_w +
-            static_cast<int>(std::lround(ass_lib_p * (lib_w - ass_sidebar_w)));
-        params.InsetHorizontal(std::max(0, effective_inset),
-                               /*leading=*/!ass_sidebar_is_right);
-      }""",
-        """      if (ass_library_is_drawer) {
-        // Keep the live webpage width stable while sliding (zero 120 Hz Blink
-        // reflows); snap cleanly to `lib_w` once settled open.
-        const int effective_inset =
-            (ass_lib_p >= 0.999f) ? lib_w : ass_sidebar_w;
-        params.InsetHorizontal(std::max(0, effective_inset),
-                               /*leading=*/!ass_sidebar_is_right);
-      }""",
-    )
     patch_once(
         tabbed_layout_cc,
         "!ass_suppress_stock && layout_data_->tab_strip_type == TabStripType::kHorizontal",
@@ -2922,7 +3021,7 @@ constexpr int kAnimationDurationMs = 150;""",
   }
   auto& contents_layout =
       layout.AddChild(views().multi_contents_view, ass_contents_bounds);"""
-    _new_mc = """  if ((ass_sidebar_active || ass_library_is_drawer) &&
+    _old_mc_v3 = """  if ((ass_sidebar_active || ass_library_is_drawer) &&
       !is_fullscreen(layout_data_->window_state)) {
     ass_contents_bounds.Inset(
         (ass_chrome_is_top && !ass_library_is_drawer)
@@ -2932,8 +3031,24 @@ constexpr int kAnimationDurationMs = 150;""",
   }
   auto& contents_layout = layout.AddChild(
       views().multi_contents_view, ass_contents_bounds, !ass_library_hide_contents);"""
-    if "views().multi_contents_view, ass_contents_bounds, !ass_library_hide_contents" not in _tl_txt:
-        if _old_mc_inset in _tl_txt:
+    _new_mc = """  if ((ass_sidebar_active || ass_library_is_drawer) &&
+      !is_fullscreen(layout_data_->window_state)) {
+    ass_contents_bounds.Inset(
+        (ass_chrome_is_top && !ass_library_is_drawer)
+            ? gfx::Insets::TLBR(0, 8, 8, 8)
+            : (ass_sidebar_is_right ? gfx::Insets::TLBR(38, 8, 8, 0)
+                                    : gfx::Insets::TLBR(8, 0, 8, 8)));
+  }
+  if (ass_library_push_x > 0 && !ass_library_hide_contents) {
+    ass_contents_bounds.Offset(
+        ass_sidebar_is_right ? -ass_library_push_x : ass_library_push_x, 0);
+  }
+  auto& contents_layout = layout.AddChild(
+      views().multi_contents_view, ass_contents_bounds, !ass_library_hide_contents);"""
+    if "ass_library_push_x > 0 && !ass_library_hide_contents" not in _tl_txt:
+        if _old_mc_v3 in _tl_txt:
+            _tl_txt = _tl_txt.replace(_old_mc_v3, _new_mc, 1)
+        elif _old_mc_inset in _tl_txt:
             _tl_txt = _tl_txt.replace(_old_mc_inset, _new_mc, 1)
         elif _old_mc_fresh in _tl_txt:
             _tl_txt = _tl_txt.replace(_old_mc_fresh, _new_mc, 1)
