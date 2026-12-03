@@ -4,14 +4,18 @@
 //! self-hosted sync server only persists opaque ciphertext and enforces optimistic
 //! revision checks (`expected_revision`) to prevent lost updates.
 
+use crate::argon2::Argon2Params;
 use crate::crypto::{b64_decode, random_bytes};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-/// Vault envelope format version.
+/// Legacy Vault envelope format version (PBKDF2-HMAC-SHA256 derived key directly).
 pub const VAULT_FORMAT: u32 = 1;
+/// Vault envelope format version 2 (random 256-bit vault key wrapped with Argon2id KEK).
+pub const VAULT_FORMAT_V2: u32 = 2;
+pub const KDF_ARGON2ID: &str = "argon2id";
 
 /// Maximum accepted vault JSON payload (4 MiB).
 pub const MAX_VAULT_BYTES: usize = 4 * 1024 * 1024;
@@ -32,16 +36,31 @@ pub struct VaultEnvelope {
         alias = "kdf_salt_b64"
     )]
     pub salt_b64: Option<String>,
-    /// PBKDF2-HMAC-SHA256 iteration count used to derive the vault key, authenticated via AEAD AAD.
+    /// PBKDF2-HMAC-SHA256 (v1) or Argon2id (v2) iteration count, authenticated via AEAD AAD.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kdf_iterations: Option<u32>,
+    /// Vault v2 KDF identifier (`"argon2id"`), authenticated via AEAD AAD.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kdf: Option<String>,
+    /// Vault v2 Argon2id memory parameter in KiB, authenticated via AEAD AAD.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kdf_memory_kib: Option<u32>,
+    /// Vault v2 Argon2id parallelism (lanes), authenticated via AEAD AAD.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kdf_parallelism: Option<u32>,
+    /// Vault v2 ChaCha20-Poly1305 nonce (12 bytes Base64) used to wrap the random 256-bit vault key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wrapped_key_nonce_b64: Option<String>,
+    /// Vault v2 random 256-bit vault key sealed under the Argon2id KEK (48 bytes Base64).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wrapped_key_b64: Option<String>,
     pub nonce_b64: String,
     pub ciphertext_b64: String,
 }
 
 impl VaultEnvelope {
     pub fn validate(&self) -> Result<(), &'static str> {
-        if self.format != VAULT_FORMAT {
+        if self.format != VAULT_FORMAT && self.format != VAULT_FORMAT_V2 {
             return Err("unsupported vault format");
         }
         if self.device_id.trim().is_empty()
@@ -69,6 +88,39 @@ impl VaultEnvelope {
             && iters == 0
         {
             return Err("invalid kdf_iterations");
+        }
+        if self.format == VAULT_FORMAT_V2 {
+            if self.kdf.as_deref() != Some(KDF_ARGON2ID) {
+                return Err("unsupported v2 kdf");
+            }
+            let salt = self.salt_b64.as_deref().ok_or("missing v2 salt_b64")?;
+            let salt_bytes = b64_decode(salt).map_err(|_| "invalid v2 salt_b64")?;
+            if salt_bytes.len() < 16 {
+                return Err("v2 salt_b64 must be at least 16 bytes");
+            }
+            let params = Argon2Params {
+                memory_kib: self.kdf_memory_kib.ok_or("missing kdf_memory_kib")?,
+                iterations: self.kdf_iterations.ok_or("missing kdf_iterations")?,
+                parallelism: self.kdf_parallelism.ok_or("missing kdf_parallelism")?,
+            };
+            params.validate()?;
+            let wk_nonce = self
+                .wrapped_key_nonce_b64
+                .as_deref()
+                .ok_or("missing wrapped_key_nonce_b64")?;
+            let wk_nonce_bytes =
+                b64_decode(wk_nonce).map_err(|_| "invalid wrapped_key_nonce_b64")?;
+            if wk_nonce_bytes.len() != 12 {
+                return Err("wrapped_key_nonce_b64 must be 12 bytes");
+            }
+            let wk = self
+                .wrapped_key_b64
+                .as_deref()
+                .ok_or("missing wrapped_key_b64")?;
+            let wk_bytes = b64_decode(wk).map_err(|_| "invalid wrapped_key_b64")?;
+            if wk_bytes.len() != 48 {
+                return Err("wrapped_key_b64 must be 48 bytes");
+            }
         }
         if self.nonce_b64.is_empty() || self.ciphertext_b64.is_empty() {
             return Err("empty ciphertext or nonce");
@@ -202,6 +254,11 @@ mod tests {
             cipher: "chacha20-poly1305-rfc8439".into(),
             salt_b64: None,
             kdf_iterations: None,
+            kdf: None,
+            kdf_memory_kib: None,
+            kdf_parallelism: None,
+            wrapped_key_nonce_b64: None,
+            wrapped_key_b64: None,
             nonce_b64: "AAAAAAAAAAAAAAAA".into(),
             ciphertext_b64: ct.into(),
         }

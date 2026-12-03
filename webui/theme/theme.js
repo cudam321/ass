@@ -5,8 +5,8 @@
 // theme { colors: {ink, ground} | null, pattern, shape, density, radius } and
 // refuses any pair under 7.5 : 1, so a refused pair is never sent.
 // Start page: ass.getStartPrefs, ass.setArtPrefs take and return
-// { art_style, art_motion, show_clock, show_shortcuts }; a patch may carry any
-// of the four.
+// { art_style, art_motion, show_clock, show_shortcuts, image_grid,
+// image_data_url, has_photo }; a patch may carry any of the first six.
 //
 // Every preset pair is at 8 : 1 or more (WCAG relative luminance):
 // Ink and Paper 21.0, Blueprint 16.4, Signal 8.6, Moss 15.2, Warm Paper 15.6,
@@ -22,13 +22,18 @@ import {
   ART_STYLES,
   ART_CATALOG,
   ART_BACKDROP,
+  DOT_DENSITIES,
+  DOT_BACKDROP_ASPECT,
+  decodeImage,
+  imageSize,
+  dotGridGeometry,
+  dotGridFromDrawable,
 } from '../dot-art.js';
 
 const live = typeof chrome !== 'undefined' && typeof chrome.send === 'function';
 const $ = (id) => document.getElementById(id);
 const root = document.documentElement;
-const FLOOR = assTheme.CONTRAST_FLOOR;
-const HEX = /^#[0-9a-f]{6}$/i;
+const osDark = matchMedia('(prefers-color-scheme: dark)');
 
 if (!live) {
   const tone = new URLSearchParams(location.search).get('tone');
@@ -44,15 +49,64 @@ const wire = (t) => ({
   radius: t.radius,
 });
 
+const spaceIsDark = (t = assTheme.current) => (typeof assTheme.isDark === 'function'
+  ? assTheme.isDark(t)
+  : t.colors
+    ? assTheme.lum(t.colors.ground) <= 0.4
+    : t.tone === 'dark' || (t.tone !== 'light' && osDark.matches));
+
+// Active Space's effective { ink, ground }, independent of neutral :root tokens.
+const effective = (t = assTheme.current) => {
+  if (t.colors) {
+    return {
+      ink: t.colors.ink.toLowerCase(),
+      ground: t.colors.ground.toLowerCase(),
+    };
+  }
+  return spaceIsDark(t)
+    ? { ink: '#ffffff', ground: '#000000' }
+    : { ink: '#000000', ground: '#ffffff' };
+};
+
+const neutralInk = () =>
+  (parseHex(getComputedStyle(root).getPropertyValue('--ink')) ||
+    (osDark.matches ? '#ffffff' : '#0a0a0a')).toLowerCase();
+
+function applyScope(el, t = assTheme.current) {
+  if (!el) return;
+  if (typeof assTheme.applyScoped === 'function') {
+    assTheme.applyScoped(el, t);
+    return;
+  }
+  const { ink, ground } = effective(t);
+  const dark = spaceIsDark(t);
+  el.dataset.tone = dark ? 'dark' : 'light';
+  el.style.setProperty('--ink', ink);
+  el.style.setProperty('--ground', ground);
+  el.style.setProperty('--chrome', dark ? ground : `color-mix(in srgb, ${ink} 5%, ${ground})`);
+  el.style.setProperty('--page', dark ? `color-mix(in srgb, ${ink} 6%, ${ground})` : ground);
+  el.style.setProperty('--raised', dark ? `color-mix(in srgb, ${ink} 11%, ${ground})` : ground);
+  el.style.setProperty('--hover', `color-mix(in srgb, ${ink} 6%, transparent)`);
+  el.style.setProperty('--active', `color-mix(in srgb, ${ink} 10%, transparent)`);
+  el.style.setProperty('--line', `color-mix(in srgb, ${ink} 12%, transparent)`);
+  el.style.setProperty('--muted', `color-mix(in srgb, ${ink} ${t.muted ?? 60}%, ${ground})`);
+  el.style.setProperty('--tint', `color-mix(in srgb, ${ink} 18%, transparent)`);
+  el.style.setProperty('--radius', (t.radius ?? 10) + 'px');
+}
+
 let saved = wire(assTheme.current);
 
 const hero = mountDotArtHero($('art'), {
   pattern: saved.pattern,
   shape: saved.shape,
   density: saved.density,
+  ink: effective(assTheme.current).ink,
   mode: 'idle',
   trackPointer: true,
+  rest: 8,
 });
+let heroGeomKey = JSON.stringify([saved.pattern, saved.shape, saved.density]);
+let heroInk = effective(assTheme.current).ink;
 
 // ---- Status chip --------------------------------------------------------
 const status = $('status');
@@ -63,71 +117,87 @@ const setStatus = (state, text) => {
 };
 setStatus(live ? 'saved' : 'preview', live ? 'Saved' : 'Preview only');
 
-// ---- Colors in effect ---------------------------------------------------
-const effective = () => {
-  const cs = getComputedStyle(root);
+// ---- Unified Tactile Color Studio & Render ------------------------------
+const patterns = [...document.querySelectorAll('.pattern')];
+const shapeButtons = [...$('shape').querySelectorAll('button')];
+const previews = [...document.querySelectorAll('.preview')];
+
+const sameColors = (a, b) => {
+  if (!a && !b) return true;
+  if (!a || !b) return false;
+  return a.ink.toLowerCase() === b.ink.toLowerCase() && a.ground.toLowerCase() === b.ground.toLowerCase();
+};
+
+const pickerValueFromTheme = (t = assTheme.current) => {
+  if (t && t.colors) {
+    return {
+      mode: 'custom',
+      ink: t.colors.ink.toLowerCase(),
+      ground: t.colors.ground.toLowerCase(),
+    };
+  }
+  if (t && t.tone === 'light') {
+    return { mode: 'custom', ink: '#000000', ground: '#ffffff' };
+  }
+  if (t && t.tone === 'dark') {
+    return { mode: 'custom', ink: '#ffffff', ground: '#000000' };
+  }
+  return { mode: 'system', ink: null, ground: null };
+};
+
+const colorsFromPicker = (v) => {
+  if (!v || v.mode === 'system' || !v.ink || !v.ground) return null;
   return {
-    ink: (parseHex(cs.getPropertyValue('--ink')) || '#000000').toLowerCase(),
-    ground: (parseHex(cs.getPropertyValue('--ground')) || '#ffffff').toLowerCase(),
+    ink: v.ink.toLowerCase(),
+    ground: v.ground.toLowerCase(),
   };
 };
 
-const ratioText = (r) => r.toFixed(1) + ' : 1';
+let pickerUpdateDepth = 0;
+const colorStudio = window.assColorPicker.mount($('color-studio-host'), {
+  compact: false,
+  allowInherit: false,
+  value: pickerValueFromTheme(assTheme.current),
+  onPreview(v) {
+    if (pickerUpdateDepth > 0) return;
+    show(withPatch({ colors: colorsFromPicker(v) }), { syncPicker: false });
+  },
+  onChange(v) {
+    if (pickerUpdateDepth > 0) return;
+    commit(withPatch({ colors: colorsFromPicker(v) }), { syncPicker: false });
+  },
+});
 
-function showContrast(ink, ground) {
-  const out = $('contrast');
-  const r = assTheme.ratio(ink, ground);
-  const ok = r >= FLOOR;
-  out.dataset.ok = String(ok);
-  out.textContent = ok
-    ? ratioText(r) + ' · Readable'
-    : ratioText(r) + ' · Under 7.5 : 1. Not applied.';
-  return ok;
-}
-
-// ---- Render -------------------------------------------------------------
-const presets = [...document.querySelectorAll('.preset')];
-const patterns = [...document.querySelectorAll('.pattern')];
-const shapeButtons = [...$('shape').querySelectorAll('button')];
-
-for (const b of presets) {
-  const sw = b.querySelector('.sw');
-  if (b.dataset.ink) {
-    sw.style.setProperty('--sw-ink', b.dataset.ink);
-    sw.style.setProperty('--sw-ground', b.dataset.ground);
-  }
-}
-
-function drawSwatches() {
-  const ink = effective().ink;
+let swatchKey = '';
+function drawSwatches(force = false) {
+  const ink = neutralInk();
+  const nextKey = ink + '|' + assTheme.current.shape;
+  if (!force && nextKey === swatchKey) return;
+  let painted = 0;
   for (const b of patterns) {
     const canvas = b.querySelector('canvas');
     const [ctx, w] = fitCanvas(canvas);
     if (!w) continue;
     ctx.fillStyle = ink;
     drawPatternSwatch(ctx, w, b.dataset.pattern, assTheme.current.shape);
+    painted += 1;
   }
+  if (painted === patterns.length) swatchKey = nextKey;
 }
 
-function render() {
+function render(syncPicker = false) {
   const t = assTheme.current;
-  const { ink, ground } = effective();
-  for (const b of presets) {
-    const on = b.dataset.preset === 'system'
-      ? !t.colors
-      : !!t.colors && t.colors.ink === b.dataset.ink && t.colors.ground === b.dataset.ground;
-    b.setAttribute('aria-pressed', String(on));
-  }
-  for (const [role, value] of [['ink', ink], ['ground', ground]]) {
-    const pick = $(role + '-pick');
-    const hex = $(role + '-hex');
-    pick.value = value;
-    if (document.activeElement !== hex) {
-      hex.value = value;
-      hex.removeAttribute('aria-invalid');
+  const { ink } = effective(t);
+  for (const box of previews) applyScope(box, t);
+
+  if (syncPicker && colorStudio) {
+    pickerUpdateDepth += 1;
+    try {
+      colorStudio.setValue(pickerValueFromTheme(t));
+    } finally {
+      pickerUpdateDepth -= 1;
     }
   }
-  showContrast(ink, ground);
   for (const b of patterns) b.setAttribute('aria-pressed', String(b.dataset.pattern === t.pattern));
   for (const b of shapeButtons) b.setAttribute('aria-pressed', String(b.dataset.value === t.shape));
   $('density').value = String(t.density);
@@ -135,22 +205,32 @@ function render() {
   $('radius').value = String(t.radius);
   $('radius-out').textContent = t.radius + ' px';
   $('muted-note').textContent = 'Muted text is mixed at ' + t.muted + '%';
-  hero.update({ pattern: t.pattern, shape: t.shape, density: t.density });
-  drawSwatches();
+
+  const nextHeroGeomKey = JSON.stringify([t.pattern, t.shape, t.density]);
+  if (nextHeroGeomKey !== heroGeomKey) {
+    heroGeomKey = nextHeroGeomKey;
+    heroInk = ink;
+    hero.update({ pattern: t.pattern, shape: t.shape, density: t.density, ink });
+  } else if (ink !== heroInk) {
+    heroInk = ink;
+    if (typeof hero.setInk === 'function') hero.setInk(ink);
+    else hero.update({ pattern: t.pattern, shape: t.shape, density: t.density, ink });
+  }
+  drawSwatches(false);
   drawArtThumbs();
   drawStartPreview();
 }
 
 // Shows a theme without saving it (a drag in progress, or a refusal undone).
-function show(t) {
-  if (assTheme.apply({ ...t, muted: undefined })) render();
+function show(t, { syncPicker = false } = {}) {
+  if (assTheme.apply({ ...t, muted: undefined })) render(syncPicker);
 }
 
 // ---- Saving ----------------------------------------------------------------
 let seq = 0;
-function commit(next) {
+function commit(next, { syncPicker = false } = {}) {
   const candidate = wire(next);
-  show(candidate);
+  show(candidate, { syncPicker });
   if (!live) {
     saved = candidate;
     setStatus('preview', 'Preview only · not saved');
@@ -162,87 +242,19 @@ function commit(next) {
     (result) => {
       if (mine !== seq) return;
       saved = wire(result);
-      if (assTheme.apply(result)) render();
+      const shouldSyncPicker = syncPicker || !sameColors(result && result.colors, candidate.colors);
+      if (assTheme.apply(result)) render(shouldSyncPicker);
       setStatus('saved', 'Saved');
     },
     (reason) => {
       if (mine !== seq) return;
-      show(saved);
+      show(saved, { syncPicker: true });
       setStatus('error', 'Not saved: ' + String(reason));
     },
   );
 }
 
 const withPatch = (patch) => ({ ...wire(assTheme.current), ...patch });
-
-for (const b of presets) {
-  b.addEventListener('click', () => {
-    commit(withPatch({
-      colors: b.dataset.ink ? { ink: b.dataset.ink, ground: b.dataset.ground } : null,
-    }));
-  });
-}
-
-// ---- Ink and ground ---------------------------------------------------------
-function pairWith(role, value) {
-  const pair = effective();
-  pair[role] = value.toLowerCase();
-  return pair;
-}
-
-for (const role of ['ink', 'ground']) {
-  const pick = $(role + '-pick');
-  const hex = $(role + '-hex');
-
-  pick.addEventListener('input', () => {
-    const pair = pairWith(role, pick.value);
-    hex.value = pair[role];
-    if (showContrast(pair.ink, pair.ground)) show(withPatch({ colors: pair }));
-  });
-  pick.addEventListener('change', () => {
-    const pair = pairWith(role, pick.value);
-    if (showContrast(pair.ink, pair.ground)) {
-      commit(withPatch({ colors: pair }));
-    } else {
-      // The refused pair stays visible in the fields and the readout only.
-      show(saved);
-      pick.value = pair[role];
-      hex.value = pair[role];
-      showContrast(pair.ink, pair.ground);
-    }
-  });
-
-  const submit = () => {
-    let v = hex.value.trim().toLowerCase();
-    if (v && v[0] !== '#') v = '#' + v;
-    if (!HEX.test(v)) {
-      hex.setAttribute('aria-invalid', 'true');
-      $('contrast').dataset.ok = 'false';
-      $('contrast').textContent = 'Enter six hex digits, like #1a1a1a';
-      return;
-    }
-    hex.removeAttribute('aria-invalid');
-    hex.value = v;
-    const pair = pairWith(role, v);
-    if (showContrast(pair.ink, pair.ground)) commit(withPatch({ colors: pair }));
-  };
-  hex.addEventListener('change', submit);
-  hex.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      submit();
-    } else if (e.key === 'Escape') {
-      hex.value = effective()[role];
-      hex.removeAttribute('aria-invalid');
-      showContrast(effective().ink, effective().ground);
-    }
-  });
-}
-
-$('swap').addEventListener('click', () => {
-  const { ink, ground } = effective();
-  commit(withPatch({ colors: { ink: ground, ground: ink } }));
-});
 
 // ---- Dots and corners -----------------------------------------------------
 for (const b of patterns) {
@@ -259,7 +271,7 @@ for (const [id, key] of [['density', 'density'], ['radius', 'radius']]) {
 
 $('reset').addEventListener('click', () => {
   if (!live) {
-    commit({ ...assTheme.DEFAULT });
+    commit({ ...assTheme.DEFAULT }, { syncPicker: true });
     return;
   }
   const mine = ++seq;
@@ -268,7 +280,7 @@ $('reset').addEventListener('click', () => {
     (result) => {
       if (mine !== seq) return;
       saved = wire(result);
-      if (assTheme.apply(result)) render();
+      if (assTheme.apply(result)) render(true);
       setStatus('saved', 'Saved');
     },
     (reason) => {
@@ -279,19 +291,49 @@ $('reset').addEventListener('click', () => {
 });
 
 // ---- Start page -------------------------------------------------------------
+// A picture of the user's own is kept twice: `image_grid`, its dots, and the
+// photo itself, a data: URL the browser holds. ass.getStartPrefs sends the
+// photo only while it is the art ('custom-photo') or when asked with
+// { photo: true }; `has_photo` says one is kept. So switching between the two
+// ways of showing it never needs the file again.
+const ART_REST_S = 8;
+const PHOTO_EDGE = 1600; // the photo's longer side, in pixels
+const MAX_FILE_BYTES = 32 * 1024 * 1024;
+const PICTURE_TYPES = /^image\/(png|jpeg|webp|gif|svg\+xml)$/;
+const PICTURE_NAMES = /\.(png|jpe?g|webp|gif|svg)$/i;
 const DEFAULT_ART = Object.freeze({
   art_style: 'mark',
   art_motion: 'gentle',
   show_clock: false,
   show_shortcuts: true,
+  image_grid: null,
+  image_data_url: null,
+  has_photo: false,
+  space_id: '',
 });
-const checkedArt = (p) => ({
-  art_style: ART_STYLES.includes(p && p.art_style) ? p.art_style : DEFAULT_ART.art_style,
-  art_motion: p && p.art_motion === 'still' ? 'still' : 'gentle',
-  show_clock: p && typeof p.show_clock === 'boolean' ? p.show_clock : DEFAULT_ART.show_clock,
-  show_shortcuts:
-    p && typeof p.show_shortcuts === 'boolean' ? p.show_shortcuts : DEFAULT_ART.show_shortcuts,
-});
+
+const checkedArt = (p) => {
+  const image_grid = assTheme.sanitizeImageGrid(p && (p.image_grid || p.imageGrid));
+  const image_data_url = assTheme.sanitizeImageDataUrl(p && p.image_data_url);
+  const has_photo = Boolean(image_data_url) || Boolean(p && p.has_photo === true);
+  let art_style = p && p.art_style;
+  if (art_style === 'custom-photo' && !has_photo) art_style = 'custom-image';
+  if (art_style === 'custom-image' && !image_grid) art_style = DEFAULT_ART.art_style;
+  if (art_style !== 'custom-photo' && art_style !== 'custom-image' && !ART_STYLES.includes(art_style)) {
+    art_style = DEFAULT_ART.art_style;
+  }
+  return {
+    art_style,
+    art_motion: p && p.art_motion === 'still' ? 'still' : 'gentle',
+    show_clock: p && typeof p.show_clock === 'boolean' ? p.show_clock : DEFAULT_ART.show_clock,
+    show_shortcuts:
+      p && typeof p.show_shortcuts === 'boolean' ? p.show_shortcuts : DEFAULT_ART.show_shortcuts,
+    image_grid,
+    image_data_url,
+    has_photo,
+    space_id: p && typeof p.space_id === 'string' ? p.space_id : '',
+  };
+};
 
 let art = { ...DEFAULT_ART };
 // The gallery: one button per artwork, a still miniature over its name.
@@ -313,19 +355,15 @@ $('arts').replaceChildren(
 const arts = [...document.querySelectorAll('.art')];
 const motionButtons = [...$('art-motion').querySelectorAll('button')];
 
-// One still frame each, in the theme in effect. A miniature is drawn again only
-// when what it shows changed (ink, dots, its size or the screen's scale), a few
-// per animation frame, so opening the page never waits on sixteen drawings.
-// With the bridge, the first pass waits for ass.getTheme: the theme cached
-// before it may differ, and drawing twice is what made the page stutter open.
+// One still frame each, in the Space theme in effect.
 let thumbsReady = !live;
 let thumbsFrame = 0;
 const THUMB_BUDGET_MS = 6;
 
-function thumbKey(b, t, ink) {
+function thumbKey(b, t, ink, ground) {
   const c = b.querySelector('canvas');
-  const art = b.dataset.art;
-  return [ink, t.shape, t.pattern, art === 'mark' ? t.density : '',
+  const style = b.dataset.art;
+  return [ink, ground, t.shape, t.pattern, style === 'mark' ? t.density : '',
     c.clientWidth, c.clientHeight, devicePixelRatio].join('|');
 }
 
@@ -334,16 +372,18 @@ function drawArtThumbs() {
   thumbsFrame = requestAnimationFrame(function paint() {
     thumbsFrame = 0;
     const t = assTheme.current;
-    const ink = effective().ink;
+    const { ink, ground } = effective(t);
     const start = performance.now();
     for (const b of arts) {
-      const key = thumbKey(b, t, ink);
+      const key = thumbKey(b, t, ink, ground);
       if (b._thumb === key) continue;
       if (performance.now() - start > THUMB_BUDGET_MS) {
         thumbsFrame = requestAnimationFrame(paint);
         return;
       }
-      renderArt(b.querySelector('canvas'), b.dataset.art, {
+      const canvas = b.querySelector('canvas');
+      applyScope(canvas, t);
+      renderArt(canvas, b.dataset.art, {
         ink,
         pattern: t.pattern,
         shape: t.shape,
@@ -356,25 +396,73 @@ function drawArtThumbs() {
 }
 
 // The preview runs the chosen style as the start page does, in miniature.
-// It restarts only when what it draws changed, so a slider drag for the corner
-// radius leaves its motion running.
 let stopPreview = () => {};
-let previewKey = '';
+let previewLoopKey = '';
+let previewGeomKey = '';
+let previewInk = '';
+let previewPhoto = null;
+let previewGrid = null;
 function drawStartPreview() {
   const style = art.art_style;
   const t = assTheme.current;
-  const opts = { motion: art.art_motion, pattern: t.pattern, shape: t.shape, density: t.density };
-  const key = JSON.stringify([style, opts, effective().ink]);
-  if (key === previewKey) return;
-  previewKey = key;
-  stopPreview();
-  stopPreview = () => {};
-  const heroCanvas = $('start-hero');
-  const field = $('start-field');
-  heroCanvas.hidden = style !== 'mark';
-  field.hidden = style === 'mark' || style === 'none';
-  if (style === 'mark') stopPreview = startLoop(heroCanvas, 'mark', opts);
-  else if (style !== 'none') stopPreview = startLoop(field, style, { ...opts, ...ART_BACKDROP });
+  const { ink } = effective(t);
+  const photo = style === 'custom-photo' ? art.image_data_url : null;
+  const photoEl = $('start-photo');
+  $('start-scrim').hidden = !photo;
+  if (photo !== previewPhoto) {
+    previewPhoto = photo;
+    photoEl.hidden = !photo;
+    if (photo) photoEl.src = photo;
+    else photoEl.removeAttribute('src');
+  }
+  const opts = {
+    motion: art.art_motion,
+    rest: ART_REST_S,
+    pattern: t.pattern,
+    shape: t.shape,
+    density: t.density,
+    ink,
+    imageGrid: style === 'custom-image' ? art.image_grid : null,
+  };
+  const loopKey = style + '|' + art.art_motion;
+  const geomKey = JSON.stringify([t.pattern, t.shape, t.density]);
+
+  if (loopKey !== previewLoopKey) {
+    previewLoopKey = loopKey;
+    previewGeomKey = geomKey;
+    previewInk = ink;
+    previewGrid = opts.imageGrid;
+    stopPreview();
+    stopPreview = () => {};
+    const heroCanvas = $('start-hero');
+    const field = $('start-field');
+    const drawn = style !== 'none' && style !== 'custom-photo';
+    heroCanvas.hidden = style !== 'mark';
+    field.hidden = style === 'mark' || !drawn;
+    if (style === 'mark') stopPreview = startLoop(heroCanvas, 'mark', opts);
+    else if (drawn) stopPreview = startLoop(field, style, { ...opts, ...ART_BACKDROP });
+    return;
+  }
+
+  if (style === 'none' || style === 'custom-photo') return;
+
+  // New dots for the same picture are drawn on the running preview.
+  if (opts.imageGrid !== previewGrid) {
+    previewGrid = opts.imageGrid;
+    stopPreview.update({ imageGrid: opts.imageGrid });
+  }
+
+  if (geomKey !== previewGeomKey) {
+    previewGeomKey = geomKey;
+    previewInk = ink;
+    stopPreview.update({ pattern: t.pattern, shape: t.shape, density: t.density, ink });
+    return;
+  }
+
+  if (ink !== previewInk) {
+    previewInk = ink;
+    stopPreview.setInk(ink);
+  }
 }
 
 const timeFormat = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
@@ -384,11 +472,99 @@ function showMiniTime() {
   $('mini-clock').textContent = part('hour') + ':' + part('minute');
 }
 
+// ---- Your own picture -------------------------------------------------------
+const importBtn = $('import-image-btn');
+const importLabel = $('import-image-label');
+const importNote = $('import-image-note');
+const modeButtons = [...$('picture-mode').querySelectorAll('button')];
+const lookButtons = [...$('picture-look').querySelectorAll('button')];
+const densityButtons = [...$('picture-density').querySelectorAll('button')];
+const contrastInput = $('picture-contrast');
+const invertSwitch = $('picture-invert');
+let importState = { status: 'idle', text: '' };
+
+// The picture the dots are made from: what was just uploaded, or the kept
+// photo decoded again. Dropped when the Space changes.
+let source = null;
+
+const hasPicture = () => Boolean(art.image_grid) || art.has_photo;
+// Which density a grid was made at: the one whose column count is nearest.
+function densityOf(grid) {
+  let best = 'balanced';
+  let gap = Infinity;
+  for (const name of Object.keys(DOT_DENSITIES)) {
+    const { cols } = dotGridGeometry(DOT_BACKDROP_ASPECT, 1, { look: grid.look, density: name });
+    if (Math.abs(cols - grid.cols) < gap) {
+      gap = Math.abs(cols - grid.cols);
+      best = name;
+    }
+  }
+  return best;
+}
+
+function setImportFeedback(state, text) {
+  importState = { status: state, text: text || '' };
+  const busy = state === 'loading';
+  importBtn.disabled = busy;
+  if (busy) importBtn.setAttribute('aria-busy', 'true');
+  else importBtn.removeAttribute('aria-busy');
+  renderPicture();
+}
+
+function renderPicture() {
+  const style = art.art_style;
+  const grid = art.image_grid;
+  const busy = importState.status === 'loading';
+  importLabel.textContent = busy ? 'Converting…' : hasPicture() ? 'Replace image…' : 'Upload image…';
+  $('clear-custom-art').hidden = !hasPicture();
+
+  if (busy || importState.status === 'error' || importState.status === 'success') {
+    importNote.dataset.state = importState.status;
+    importNote.textContent = importState.text;
+  } else {
+    delete importNote.dataset.state;
+    importNote.textContent = !hasPicture()
+      ? 'Use a picture of your own as the new tab background.'
+      : style === 'custom-image'
+        ? 'Your picture, drawn as dots in the Space’s two colors.'
+        : style === 'custom-photo'
+          ? 'Your picture as it is, under a wash that keeps the field readable.'
+          : 'Your picture is kept. Choose how to show it.';
+  }
+
+  $('picture-tools').hidden = !hasPicture();
+  for (const b of modeButtons) {
+    b.setAttribute('aria-pressed', String(b.dataset.value === style));
+    b.disabled = b.dataset.value === 'custom-photo' ? !art.has_photo : !grid;
+  }
+  // The dot controls show with the dot style, and remake the dots from the
+  // photo. A picture kept without its photo can only be inverted.
+  const dots = $('picture-dots');
+  const showDots = Boolean(grid) && style === 'custom-image';
+  dots.toggleAttribute('data-off', !showDots);
+  dots.inert = !showDots;
+  if (!grid) return;
+  const density = densityOf(grid);
+  for (const b of lookButtons) {
+    b.setAttribute('aria-pressed', String(b.dataset.value === grid.look));
+    b.disabled = !art.has_photo;
+  }
+  for (const b of densityButtons) {
+    b.setAttribute('aria-pressed', String(b.dataset.value === density));
+    b.disabled = !art.has_photo;
+  }
+  contrastInput.disabled = !art.has_photo;
+  if (document.activeElement !== contrastInput) contrastInput.value = String(grid.contrast);
+  $('picture-contrast-out').textContent = String(Number(contrastInput.value) - 50).replace('-', '−');
+  invertSwitch.setAttribute('aria-checked', String(grid.invert === true));
+}
+
 function renderArtControls() {
   for (const b of arts) b.setAttribute('aria-pressed', String(b.dataset.art === art.art_style));
   for (const b of motionButtons) {
     b.setAttribute('aria-pressed', String(b.dataset.value === art.art_motion));
   }
+  renderPicture();
   $('show-clock').setAttribute('aria-checked', String(art.show_clock));
   $('show-shortcuts').setAttribute('aria-checked', String(art.show_shortcuts));
   $('mini-clock').hidden = !art.show_clock;
@@ -398,19 +574,26 @@ function renderArtControls() {
 
 function adoptArt(next) {
   const p = checkedArt(next);
-  const redraw = p.art_style !== art.art_style || p.art_motion !== art.art_motion;
+  // An answer for the same Space that leaves the photo out (it is not the art
+  // just now) does not take away the copy this page holds.
+  if (p.space_id !== art.space_id && art.space_id && p.space_id) source = null;
+  else if (p.has_photo && !p.image_data_url) p.image_data_url = art.image_data_url;
+  if (!p.has_photo) source = null;
   art = p;
   renderArtControls();
-  if (redraw) drawStartPreview();
+  drawStartPreview();
 }
 
 // What ass.setArtPrefs returns is what is stored, and is what is shown.
 let artSeq = 0;
-function saveArt(patch) {
+function saveArt(patch, opts = {}) {
   const before = art;
-  adoptArt({ ...art, ...patch });
+  const next = { ...art, ...patch };
+  if ('image_data_url' in patch) next.has_photo = Boolean(patch.image_data_url);
+  adoptArt(next);
   if (!live) {
     setStatus('preview', 'Preview only · not saved');
+    if (opts.onSaved) opts.onSaved();
     return;
   }
   const mine = ++artSeq;
@@ -420,16 +603,24 @@ function saveArt(patch) {
       if (mine !== artSeq) return;
       adoptArt(result);
       setStatus('saved', 'Saved');
+      if (opts.onSaved) opts.onSaved();
     },
     (reason) => {
       if (mine !== artSeq) return;
       adoptArt(before);
-      setStatus('error', 'Not saved: ' + String(reason));
+      const msg = String(reason);
+      setStatus('error', 'Not saved: ' + msg);
+      if (opts.onError) opts.onError(msg);
     },
   );
 }
 
-for (const b of arts) b.addEventListener('click', () => saveArt({ art_style: b.dataset.art }));
+for (const b of arts) {
+  b.addEventListener('click', () => {
+    setImportFeedback('idle', '');
+    saveArt({ art_style: b.dataset.art });
+  });
+}
 for (const b of motionButtons) {
   b.addEventListener('click', () => saveArt({ art_motion: b.dataset.value }));
 }
@@ -438,21 +629,162 @@ $('show-shortcuts').addEventListener('click', () => {
   saveArt({ show_shortcuts: !art.show_shortcuts });
 });
 
+// A copy of the picture no larger than PHOTO_EDGE on its longer side.
+function fitted(image, edge) {
+  const [w, h] = imageSize(image);
+  const scale = Math.min(1, edge / Math.max(w, h));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(w * scale));
+  canvas.height = Math.max(1, Math.round(h * scale));
+  const ctx = canvas.getContext('2d');
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+  return canvas;
+}
+
+// The photo as a data: URL the browser will keep: WebP at falling quality,
+// then a smaller picture, until it is within the limit.
+function encodePhoto(canvas) {
+  let c = canvas;
+  for (let attempt = 0; attempt < 6; attempt++) {
+    for (const quality of [0.82, 0.7, 0.58]) {
+      const url = assTheme.sanitizeImageDataUrl(c.toDataURL('image/webp', quality));
+      if (url) return url;
+    }
+    c = fitted(c, Math.max(c.width, c.height) * 0.75);
+  }
+  return null;
+}
+
+const dotOptions = (patch = {}) => {
+  const grid = art.image_grid;
+  return {
+    look: grid ? grid.look : 'halftone',
+    density: grid ? densityOf(grid) : 'fine',
+    contrast: grid ? grid.contrast : 50,
+    invert: grid ? grid.invert === true : false,
+    aspect: DOT_BACKDROP_ASPECT,
+    ...patch,
+  };
+};
+
+// The picture to make dots from, decoded from the kept photo when this page
+// was opened after the upload.
+async function loadSource() {
+  if (source) return source;
+  let url = art.image_data_url;
+  if (!url && live) {
+    const kept = await assTheme.sendWithPromise('ass.getStartPrefs', { photo: true });
+    url = assTheme.sanitizeImageDataUrl(kept && kept.image_data_url);
+  }
+  if (!url) throw new Error('The photo is no longer kept');
+  const img = new Image();
+  img.decoding = 'async';
+  img.src = url;
+  await img.decode();
+  source = img;
+  return source;
+}
+
+// Makes the dots again with one setting changed. `save` is false while a
+// slider is still being dragged.
+let remakeSeq = 0;
+async function remakeDots(patch, save) {
+  const mine = ++remakeSeq;
+  try {
+    const image = await loadSource();
+    if (mine !== remakeSeq) return;
+    const image_grid = dotGridFromDrawable(image, dotOptions(patch));
+    if (save) saveArt({ art_style: 'custom-image', image_grid });
+    else adoptArt({ ...art, art_style: 'custom-image', image_grid });
+  } catch (err) {
+    setImportFeedback('error', 'Could not redraw the picture: ' + String(err && err.message ? err.message : err));
+  }
+}
+
+for (const b of modeButtons) {
+  b.addEventListener('click', () => {
+    setImportFeedback('idle', '');
+    saveArt({ art_style: b.dataset.value });
+  });
+}
+for (const b of lookButtons) b.addEventListener('click', () => remakeDots({ look: b.dataset.value }, true));
+for (const b of densityButtons) b.addEventListener('click', () => remakeDots({ density: b.dataset.value }, true));
+contrastInput.addEventListener('input', () => remakeDots({ contrast: Number(contrastInput.value) }, false));
+contrastInput.addEventListener('change', () => remakeDots({ contrast: Number(contrastInput.value) }, true));
+invertSwitch.addEventListener('click', () => {
+  const grid = art.image_grid;
+  if (!grid) return;
+  const image_grid = { ...grid };
+  if (grid.invert) delete image_grid.invert;
+  else image_grid.invert = true;
+  saveArt({ art_style: 'custom-image', image_grid });
+});
+
+const imageInput = $('import-image-input');
+importBtn.addEventListener('click', () => {
+  if (importState.status !== 'loading') imageInput.click();
+});
+imageInput.addEventListener('change', async () => {
+  const file = imageInput.files && imageInput.files[0];
+  imageInput.value = '';
+  if (!file) return;
+  const label = file.name || 'image';
+  if (!(PICTURE_TYPES.test(file.type) || (!file.type && PICTURE_NAMES.test(label)))) {
+    setImportFeedback('error', '“' + label + '” is not a PNG, JPEG, WebP, GIF or SVG image.');
+    return;
+  }
+  if (file.size > MAX_FILE_BYTES) {
+    setImportFeedback('error', '“' + label + '” is larger than 32 MB.');
+    return;
+  }
+  // The note is painted while the picture decodes, off the main thread.
+  setImportFeedback('loading', 'Reading “' + label + '”…');
+  let image = null;
+  try {
+    image = await decodeImage(file);
+    const canvas = fitted(image, PHOTO_EDGE);
+    const image_grid = dotGridFromDrawable(canvas, dotOptions());
+    const image_data_url = encodePhoto(canvas);
+    if (!image_data_url) throw new Error('it could not be made small enough to keep');
+    source = canvas;
+    // A new picture keeps the way the last one was shown; the first is dots.
+    const art_style = art.art_style === 'custom-photo' ? 'custom-photo' : 'custom-image';
+    saveArt(
+      { art_style, image_grid, image_data_url },
+      {
+        onSaved: () => setImportFeedback('idle', ''),
+        onError: (reason) => setImportFeedback('error', 'Could not keep “' + label + '”: ' + reason),
+      },
+    );
+  } catch (err) {
+    setImportFeedback('error', 'Could not read “' + label + '”: ' + String(err && err.message ? err.message : err));
+  } finally {
+    if (image && typeof image.close === 'function') image.close();
+  }
+});
+$('clear-custom-art').addEventListener('click', () => {
+  setImportFeedback('idle', '');
+  const patch = { image_grid: null, image_data_url: null };
+  if (art.art_style === 'custom-image' || art.art_style === 'custom-photo') patch.art_style = 'mark';
+  saveArt(patch);
+});
+
 // ---- Live sync ------------------------------------------------------------
 const adopt = (t) => {
   if (!assTheme.apply(t)) return;
   saved = wire(assTheme.current);
-  render();
+  render(true);
 };
 
-matchMedia('(prefers-color-scheme: dark)').addEventListener('change', render);
+osDark.addEventListener('change', () => render(!assTheme.current.colors));
 addEventListener('resize', () => {
-  drawSwatches();
+  drawSwatches(true);
   drawArtThumbs();
 });
 assTheme.addWebUIListener('ass-theme-changed', adopt);
 renderArtControls();
-render();
+render(true);
 assTheme.sendWithPromise('ass.getTheme').then(adopt, () => {}).then(() => {
   thumbsReady = true;
   drawArtThumbs();

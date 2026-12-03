@@ -18,6 +18,38 @@
   const send = (method, ...args) => assTheme.sendWithPromise(method, ...args);
   const SVG_NS = 'http://www.w3.org/2000/svg';
   const CONFIRM_MS = 4000;
+  const PAGE_SIZE = 100;
+  const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
+  const numFmt = new Intl.NumberFormat();
+  const decFmt = new Intl.NumberFormat(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+  const pluralRules = new Intl.PluralRules();
+  const graphemeSeg = typeof Intl !== 'undefined' && Intl.Segmenter
+    ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+    : null;
+  const fmtNum = (n) => numFmt.format(Number.isFinite(n) ? n : 0);
+  const plural = (n, one, other) => fmtNum(n) + ' ' + (pluralRules.select(n) === 'one' ? one : other);
+  const graphemes = (text) => (graphemeSeg ? Array.from(graphemeSeg.segment(text), (s) => s.segment) : Array.from(text));
+  const fmtDate = (ms) => {
+    if (!Number.isFinite(ms) || ms <= 0) return '';
+    const d = new Date(ms);
+    const sameYear = d.getFullYear() === new Date().getFullYear();
+    return new Intl.DateTimeFormat(undefined, {
+      month: 'short',
+      day: 'numeric',
+      ...(sameYear ? {} : { year: 'numeric' }),
+    }).format(d);
+  };
+  function splitFileName(filename) {
+    const g = graphemes(filename);
+    if (g.length <= 14) return [filename, ''];
+    const dot = filename.lastIndexOf('.');
+    const extLen = dot > 0 && dot < filename.length - 1 ? graphemes(filename.slice(dot)).length : 0;
+    const tailCount = extLen > 0 && extLen <= 9
+      ? Math.min(Math.floor(g.length / 2), extLen + 5)
+      : Math.min(10, Math.floor(g.length / 3));
+    if (tailCount <= 0 || tailCount >= g.length) return [filename, ''];
+    return [g.slice(0, g.length - tailCount).join(''), g.slice(g.length - tailCount).join('')];
+  }
 
   if (!live) {
     const tone = params.get('tone');
@@ -47,22 +79,24 @@
 
   // ---- Sample data for the standalone preview --------------------------------
   const MB = 1e6;
+  const NOW = Date.now();
+  const MIN_MS = 60000;
+  const DAY_MS = 86400000;
   const SAMPLES = [
-    { id: 1, filename: 'Docker.dmg', url: 'https://desktop.docker.com/mac/main/arm64/Docker.dmg', mimeType: 'application/x-apple-diskimage', state: 'in_progress', receivedBytes: 4.2 * MB, totalBytes: 84.2 * MB, speedBytesPerSec: 1.4 * MB, timeLabel: '5:21 AM', dateLabel: 'Today' },
-    { id: 2, filename: 'chromium-src-snapshot.tar.gz', url: 'https://storage.googleapis.com/chromium-browser-snapshots/src.tar.gz', mimeType: 'application/gzip', state: 'in_progress', receivedBytes: 312 * MB, totalBytes: 0, speedBytesPerSec: 6.8 * MB, timeLabel: '5:20 AM', dateLabel: 'Today' },
-    { id: 3, filename: 'design-assets-v4.zip', url: 'https://www.figma.com/exports/design-assets-v4.zip', mimeType: 'application/zip', state: 'paused', receivedBytes: 38.5 * MB, totalBytes: 121 * MB, canResume: true, timeLabel: '5:12 AM', dateLabel: 'Today' },
-    { id: 4, filename: 'Rust Programming Language (2nd ed).pdf', url: 'https://doc.rust-lang.org/book/book.pdf', mimeType: 'application/pdf', state: 'complete', receivedBytes: 6.3 * MB, totalBytes: 6.3 * MB, timeLabel: '5:18 AM', dateLabel: 'Today' },
-    { id: 5, filename: 'screenshot-dark-2x.png', url: 'https://github.com/ass-browser/ass/raw/main/design/screenshot-dark-2x.png', mimeType: 'image/png', state: 'complete', receivedBytes: 842000, totalBytes: 842000, timeLabel: '4:02 AM', dateLabel: 'Today' },
-    { id: 6, filename: 'installer-helper.pkg', url: 'http://files.example-mirror.net/installer-helper.pkg', mimeType: 'application/octet-stream', state: 'complete', receivedBytes: 2.1 * MB, totalBytes: 2.1 * MB, isDangerous: true, dangerLabel: 'This file may harm your Mac', timeLabel: '3:47 AM', dateLabel: 'Today' },
-    { id: 7, filename: 'quarterly-report.xlsx', url: 'https://drive.example.com/files/quarterly-report.xlsx', mimeType: 'application/vnd.ms-excel', state: 'complete', receivedBytes: 214000, totalBytes: 214000, fileExternallyRemoved: true, timeLabel: '9:15 PM', dateLabel: 'Yesterday' },
-    { id: 8, filename: 'node-v24.1.0.pkg', url: 'https://nodejs.org/dist/v24.1.0/node-v24.1.0.pkg', mimeType: 'application/octet-stream', state: 'interrupted', receivedBytes: 41 * MB, totalBytes: 76 * MB, canResume: true, interruptReason: 'Network error', timeLabel: '7:30 PM', dateLabel: 'Yesterday' },
-    { id: 9, filename: 'ubuntu-26.04-desktop-arm64.iso', url: 'https://releases.ubuntu.com/26.04/ubuntu-26.04-desktop-arm64.iso', mimeType: 'application/x-iso9660-image', state: 'cancelled', receivedBytes: 120 * MB, totalBytes: 5800 * MB, timeLabel: 'Nov 29', dateLabel: 'Nov 29' },
-  ].map((d, i) => ({
+    { id: 1, filename: 'Docker.dmg', url: 'https://desktop.docker.com/mac/main/arm64/Docker.dmg', mimeType: 'application/x-apple-diskimage', state: 'in_progress', receivedBytes: 4.2 * MB, totalBytes: 84.2 * MB, speedBytesPerSec: 1.4 * MB, timeLabel: '5:21 AM', dateLabel: 'Today', startTimeMs: NOW - 2 * MIN_MS },
+    { id: 2, filename: 'chromium-src-snapshot.tar.gz', url: 'https://storage.googleapis.com/chromium-browser-snapshots/src.tar.gz', mimeType: 'application/gzip', state: 'in_progress', receivedBytes: 312 * MB, totalBytes: 0, speedBytesPerSec: 6.8 * MB, timeLabel: '5:20 AM', dateLabel: 'Today', startTimeMs: NOW - 5 * MIN_MS },
+    { id: 3, filename: 'design-assets-v4.zip', url: 'https://www.figma.com/exports/design-assets-v4.zip', mimeType: 'application/zip', state: 'paused', receivedBytes: 38.5 * MB, totalBytes: 121 * MB, canResume: true, timeLabel: '5:12 AM', dateLabel: 'Today', startTimeMs: NOW - 15 * MIN_MS },
+    { id: 4, filename: 'Rust Programming Language (2nd ed).pdf', url: 'https://doc.rust-lang.org/book/book.pdf', mimeType: 'application/pdf', state: 'complete', receivedBytes: 6.3 * MB, totalBytes: 6.3 * MB, timeLabel: '5:18 AM', dateLabel: 'Today', startTimeMs: NOW - 30 * MIN_MS },
+    { id: 5, filename: 'screenshot-dark-2x.png', url: 'https://github.com/ass-browser/ass/raw/main/design/screenshot-dark-2x.png', mimeType: 'image/png', state: 'complete', receivedBytes: 842000, totalBytes: 842000, timeLabel: '4:02 AM', dateLabel: 'Today', startTimeMs: NOW - 90 * MIN_MS },
+    { id: 6, filename: 'installer-helper.pkg', url: 'http://files.example-mirror.net/installer-helper.pkg', mimeType: 'application/octet-stream', state: 'complete', receivedBytes: 2.1 * MB, totalBytes: 2.1 * MB, isDangerous: true, dangerLabel: 'This file may harm your Mac', timeLabel: '3:47 AM', dateLabel: 'Today', startTimeMs: NOW - 120 * MIN_MS },
+    { id: 7, filename: 'quarterly-report.xlsx', url: 'https://drive.example.com/files/quarterly-report.xlsx', mimeType: 'application/vnd.ms-excel', state: 'complete', receivedBytes: 214000, totalBytes: 214000, fileExternallyRemoved: true, timeLabel: '9:15 PM', dateLabel: 'Yesterday', startTimeMs: NOW - DAY_MS },
+    { id: 8, filename: 'node-v24.1.0.pkg', url: 'https://nodejs.org/dist/v24.1.0/node-v24.1.0.pkg', mimeType: 'application/octet-stream', state: 'interrupted', receivedBytes: 41 * MB, totalBytes: 76 * MB, canResume: true, interruptReason: 'Network error', timeLabel: '7:30 PM', dateLabel: 'Yesterday', startTimeMs: NOW - DAY_MS - 3600000 },
+    { id: 9, filename: 'ubuntu-26.04-desktop-arm64.iso', url: 'https://releases.ubuntu.com/26.04/ubuntu-26.04-desktop-arm64.iso', mimeType: 'application/x-iso9660-image', state: 'cancelled', receivedBytes: 120 * MB, totalBytes: 5800 * MB, timeLabel: '10 days ago', dateLabel: '10 days ago', startTimeMs: NOW - 10 * DAY_MS },
+  ].map((d) => ({
     guid: 'sample-' + d.id,
     host: new URL(d.url).hostname.replace(/^www\./, ''),
     percent: d.totalBytes > 0 ? Math.round((d.receivedBytes / d.totalBytes) * 100) : -1,
     speedBytesPerSec: 0,
-    startTimeMs: 1764570000000 - i * 600000,
     fileExternallyRemoved: false,
     canOpen: d.state === 'complete',
     canShowInFolder: d.state === 'complete',
@@ -81,6 +115,8 @@
   let seq = 0;
   let applied = 0;
   let clearTimer = 0;
+  let visibleLimit = PAGE_SIZE;
+  const busyIds = new Set();
   const cards = new Map(); // key -> card parts
 
   const str = (v, fallback = '') => (typeof v === 'string' ? v : fallback);
@@ -99,10 +135,10 @@
         url: str(d.url),
         host: str(d.host),
         state: d.state,
-        receivedBytes: num(d.receivedBytes),
-        totalBytes: num(d.totalBytes),
+        receivedBytes: Math.max(0, num(d.receivedBytes)),
+        totalBytes: Math.max(0, num(d.totalBytes)),
         percent: Number.isFinite(d.percent) ? d.percent : -1,
-        speedBytesPerSec: num(d.speedBytesPerSec),
+        speedBytesPerSec: Math.max(0, num(d.speedBytesPerSec)),
         startTimeMs: num(d.startTimeMs),
         timeLabel: str(d.timeLabel),
         dateLabel: str(d.dateLabel),
@@ -133,22 +169,27 @@
 
   // ---- Formatting ----------------------------------------------------------------
   function bytes(n) {
-    if (n < 1000) return Math.round(n) + ' B';
+    const safe = Number.isFinite(n) ? Math.max(0, n) : 0;
+    if (safe < 1000) return fmtNum(Math.round(safe)) + ' B';
     const units = ['KB', 'MB', 'GB', 'TB'];
-    let v = n;
+    let v = safe;
     let u = -1;
     do {
       v /= 1000;
       u += 1;
     } while (v >= 1000 && u < units.length - 1);
-    return (v < 100 ? v.toFixed(1) : Math.round(v)) + ' ' + units[u];
+    return (v < 100 ? decFmt.format(v) : fmtNum(Math.round(v))) + ' ' + units[u];
   }
   const pctOf = (d) => {
     if (d.percent >= 0) return Math.min(100, Math.round(d.percent));
     return d.totalBytes > 0 ? Math.min(100, Math.round((d.receivedBytes / d.totalBytes) * 100)) : -1;
   };
   const sizeOf = (d) => (d.totalBytes > 0 ? bytes(d.receivedBytes) + ' of ' + bytes(d.totalBytes) : bytes(d.receivedBytes));
-  const when = (d) => [d.dateLabel, d.timeLabel].filter((s, i, a) => s && a.indexOf(s) === i).join(' ');
+  const when = (d) => {
+    if (!Number.isFinite(d.startTimeMs) || d.startTimeMs <= 0) return '';
+    if (Date.now() - d.startTimeMs > SEVEN_DAYS_MS) return fmtDate(d.startTimeMs);
+    return [d.dateLabel, d.timeLabel].filter((s, i, a) => s && a.indexOf(s) === i).join(' ');
+  };
 
   function metaOf(d) {
     if (d.isDangerous || d.isInsecure) {
@@ -157,11 +198,11 @@
     const pct = pctOf(d);
     switch (d.state) {
       case 'in_progress':
-        return [sizeOf(d), d.speedBytesPerSec > 0 ? bytes(d.speedBytesPerSec) + '/s' : '', pct >= 0 ? pct + '%' : '']
+        return [sizeOf(d), d.speedBytesPerSec > 0 ? bytes(d.speedBytesPerSec) + '/s' : '', pct >= 0 ? fmtNum(pct) + '%' : '']
           .filter(Boolean)
           .join(' · ');
       case 'paused':
-        return ['Paused', sizeOf(d), pct >= 0 ? pct + '%' : ''].filter(Boolean).join(' · ');
+        return ['Paused', sizeOf(d), pct >= 0 ? fmtNum(pct) + '%' : ''].filter(Boolean).join(' · ');
       case 'complete':
         if (d.fileExternallyRemoved) return 'Removed from disk';
         return [bytes(d.totalBytes || d.receivedBytes), d.host, when(d)].filter(Boolean).join(' · ');
@@ -203,15 +244,21 @@
     const body = el('div', 'dl-body');
     const name = el('button', 'dl-name');
     name.type = 'button';
+    name.setAttribute('dir', 'auto');
+    const nameStart = el('span', 'dl-name-start');
+    const nameEnd = el('span', 'dl-name-end');
+    name.append(nameStart, nameEnd);
     const meta = el('div', 'dl-meta');
     const metaIco = warnIcon();
     const metaText = el('span', 'dl-meta-text num');
+    metaText.setAttribute('dir', 'auto');
     meta.append(metaIco, metaText);
     const track = el('div', 'dl-track');
     track.setAttribute('role', 'progressbar');
     track.setAttribute('aria-valuemin', '0');
     track.setAttribute('aria-valuemax', '100');
-    track.append(el('span', 'dl-fill'));
+    const fill = el('span', 'dl-fill');
+    track.append(fill);
     body.append(name, meta, track);
 
     const actions = el('div', 'dl-actions');
@@ -233,16 +280,32 @@
     name.addEventListener('click', () => act(key, 'open'));
 
     root.append(badge, body, actions);
-    const card = { root, badge, name, metaIco, metaText, track, buttons, remove };
+    const card = { root, badge, name, nameStart, nameEnd, metaIco, metaText, track, fill, buttons, remove, sig: '' };
     cards.set(key, card);
     return card;
   }
 
+  function cardSig(d, isBusy) {
+    return [
+      d.state, d.filename, d.url, d.host, d.receivedBytes, d.totalBytes, d.percent,
+      d.speedBytesPerSec, d.startTimeMs, d.timeLabel, d.dateLabel,
+      d.fileExternallyRemoved, d.canOpen, d.canShowInFolder, d.canResume,
+      d.isDangerous, d.isInsecure, d.dangerLabel, d.interruptReason, isBusy,
+    ].join('|');
+  }
+
   function updateCard(card, d) {
+    const key = keyOf(d);
+    const isBusy = busyIds.has(key);
+    const nextSig = cardSig(d, isBusy);
+    if (card.sig === nextSig) return;
+    card.sig = nextSig;
+
     const danger = d.isDangerous || d.isInsecure;
     card.root.dataset.state = d.state;
     card.root.dataset.danger = String(danger);
     card.root.dataset.gone = String(d.state === 'complete' && d.fileExternallyRemoved);
+    card.root.toggleAttribute('aria-busy', isBusy);
 
     const ext = badgeText(d.filename);
     if (card.badge.dataset.ext !== ext || !card.badge.firstChild) {
@@ -250,13 +313,18 @@
       card.badge.replaceChildren(ext ? document.createTextNode(ext) : fileIcon());
     }
 
-    card.name.textContent = d.filename;
+    const [startPart, endPart] = splitFileName(d.filename);
+    card.nameStart.textContent = startPart;
+    card.nameEnd.textContent = endPart;
+    card.nameEnd.hidden = !endPart;
     card.name.title = d.filename + (d.url ? '\n' + d.url : '');
     card.name.disabled = !canOpenFile(d);
     card.name.setAttribute('aria-label', canOpenFile(d) ? 'Open ' + d.filename : d.filename);
 
+    const metaStr = metaOf(d);
     card.metaIco.toggleAttribute('hidden', !danger); // SVG has no .hidden property
-    card.metaText.textContent = metaOf(d);
+    card.metaText.textContent = metaStr;
+    card.metaText.title = metaStr;
 
     const running = isActive(d);
     card.track.hidden = !running;
@@ -265,11 +333,11 @@
       card.track.setAttribute('aria-label', d.filename);
       if (pct >= 0) {
         card.track.dataset.indeterminate = 'false';
-        card.track.style.setProperty('--dl-pct', String(pct / 100));
+        card.fill.style.transform = 'scaleX(' + (pct / 100) + ')';
         card.track.setAttribute('aria-valuenow', String(pct));
       } else {
         card.track.dataset.indeterminate = String(d.state === 'in_progress');
-        card.track.style.setProperty('--dl-pct', '0');
+        card.fill.style.transform = d.state === 'in_progress' ? '' : 'scaleX(0)';
         card.track.removeAttribute('aria-valuenow');
       }
     }
@@ -310,13 +378,26 @@
     stopped: 'No cancelled or failed downloads.',
   };
 
+  const scrollBox = $('scroll');
+  function updateScrollFades() {
+    if (!scrollBox) return;
+    scrollBox.dataset.canScrollTop = String(scrollBox.scrollTop > 2);
+    scrollBox.dataset.canScrollBottom = String(scrollBox.scrollTop + scrollBox.clientHeight < scrollBox.scrollHeight - 2);
+  }
+  if (scrollBox) {
+    scrollBox.addEventListener('scroll', updateScrollFades, { passive: true });
+    if (typeof ResizeObserver === 'function') new ResizeObserver(updateScrollFades).observe(scrollBox);
+  }
+
   function render() {
     if (!loaded) return;
     const total = items.length;
     const active = items.filter(isActive).length;
     const count = $('count');
     count.hidden = total === 0;
-    count.textContent = active > 0 ? active + ' active · ' + total + ' total' : total + (total === 1 ? ' file' : ' files');
+    count.textContent = active > 0
+      ? fmtNum(active) + ' active · ' + fmtNum(total) + ' total'
+      : plural(total, 'file', 'files');
 
     const has = total > 0;
     $('toolbar').hidden = !has;
@@ -327,7 +408,7 @@
     if (!clearable) disarmClear();
 
     const counts = Object.fromEntries(Object.entries(VIEWS).map(([k, fn]) => [k, items.filter(fn).length]));
-    for (const n of document.querySelectorAll('[data-n]')) n.textContent = String(counts[n.dataset.n]);
+    for (const n of document.querySelectorAll('[data-n]')) n.textContent = fmtNum(counts[n.dataset.n]);
     for (const b of document.querySelectorAll('[data-view]')) {
       b.setAttribute('aria-pressed', String(b.dataset.view === view));
     }
@@ -336,10 +417,12 @@
     const shown = items.filter(
       (d) => VIEWS[view](d) && (!q || [d.filename, d.host, d.url].some((s) => s.toLowerCase().includes(q))),
     );
+    const paged = shown.slice(0, visibleLimit);
+    const remaining = Math.max(0, shown.length - paged.length);
 
-    const keys = new Set(items.map(keyOf));
+    const visibleKeys = new Set(paged.map(keyOf));
     for (const [key, card] of cards) {
-      if (!keys.has(key)) {
+      if (!visibleKeys.has(key)) {
         card.root.remove();
         cards.delete(key);
       }
@@ -347,7 +430,7 @@
 
     // Keyed, in-place reorder so focus survives a snapshot.
     const list = $('list');
-    const nodes = shown.map((d) => {
+    const nodes = paged.map((d) => {
       const card = cards.get(keyOf(d)) || createCard(keyOf(d));
       updateCard(card, d);
       return card.root;
@@ -357,20 +440,39 @@
     });
     while (list.children.length > nodes.length) list.lastElementChild.remove();
 
+    const moreWrap = $('more-wrap');
+    const showMore = $('show-more');
+    moreWrap.hidden = remaining === 0;
+    if (remaining > 0) {
+      const step = Math.min(PAGE_SIZE, remaining);
+      showMore.textContent = 'Show ' + fmtNum(step) + ' more (' + fmtNum(remaining) + ' remaining)';
+    }
+
     const none = $('none');
     none.hidden = !has || shown.length > 0;
+    none.setAttribute('dir', 'auto');
     none.textContent = q ? 'No download matches “' + $('filter').value.trim() + '”.' : NONE_TEXT[view];
+    requestAnimationFrame(updateScrollFades);
   }
+
+  $('show-more').addEventListener('click', () => {
+    visibleLimit += PAGE_SIZE;
+    render();
+  });
 
   for (const b of document.querySelectorAll('[data-view]')) {
     b.addEventListener('click', () => {
       view = b.dataset.view in VIEWS ? b.dataset.view : 'all';
+      visibleLimit = PAGE_SIZE;
       render();
     });
   }
   const filter = $('filter');
   if (params.get('q')) filter.value = params.get('q');
-  filter.addEventListener('input', render);
+  filter.addEventListener('input', () => {
+    visibleLimit = PAGE_SIZE;
+    render();
+  });
 
   // ---- Snapshots ------------------------------------------------------------------------------
   function adopt(snapshot, at) {
@@ -414,15 +516,26 @@
     }
     const card = cards.get(key);
     const busy = action !== 'open' && action !== 'reveal';
-    if (busy && card) card.root.setAttribute('aria-busy', 'true');
+    if (busy) {
+      busyIds.add(key);
+      if (card) updateCard(card, d);
+    }
     const at = ++seq;
     send('ass.downloads.' + action, { id: d.id }).then(
       (snapshot) => {
-        if (card) card.root.removeAttribute('aria-busy');
-        if (!adopt(snapshot, at)) failed(VERB[action], 'no answer from the browser');
+        busyIds.delete(key);
+        if (!adopt(snapshot, at)) {
+          const c = cards.get(key);
+          if (c) updateCard(c, find(key) || d);
+          failed(VERB[action], 'no answer from the browser');
+        } else {
+          render();
+        }
       },
       (reason) => {
-        if (card) card.root.removeAttribute('aria-busy');
+        busyIds.delete(key);
+        const c = cards.get(key);
+        if (c) updateCard(c, find(key) || d);
         failed(VERB[action], reason);
       },
     );
@@ -453,17 +566,28 @@
       setStatus('preview', 'Preview only · not removed');
       return;
     }
-    if (card) card.root.setAttribute('aria-busy', 'true');
+    busyIds.add(key);
+    if (card) updateCard(card, d);
     const at = ++seq;
     send('ass.downloads.remove', { id: d.id }).then(
       (snapshot) => {
-        if (card) card.root.removeAttribute('aria-busy');
-        if (!adopt(snapshot, at)) failed('Not removed', 'no answer from the browser');
-        else if (find(key)) failed('Not removed', 'the browser kept it');
-        else done();
+        busyIds.delete(key);
+        if (!adopt(snapshot, at)) {
+          const c = cards.get(key);
+          if (c) updateCard(c, find(key) || d);
+          failed('Not removed', 'no answer from the browser');
+        } else if (find(key)) {
+          render();
+          failed('Not removed', 'the browser kept it');
+        } else {
+          render();
+          done();
+        }
       },
       (reason) => {
-        if (card) card.root.removeAttribute('aria-busy');
+        busyIds.delete(key);
+        const c = cards.get(key);
+        if (c) updateCard(c, find(key) || d);
         failed('Not removed', reason);
       },
     );
@@ -518,7 +642,7 @@
   $('close').addEventListener('click', closeSelf);
 
   addEventListener('keydown', (e) => {
-    if (e.key !== 'Escape' || e.defaultPrevented) return;
+    if (e.key !== 'Escape' || e.isComposing || e.defaultPrevented) return;
     e.preventDefault();
     if (disarmClear()) return;
     if (e.target === filter && filter.value) {

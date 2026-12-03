@@ -18,6 +18,12 @@
   const send = (method, ...args) => assTheme.sendWithPromise(method, ...args);
   const SVG_NS = 'http://www.w3.org/2000/svg';
   const CONFIRM_MS = 4000;
+  const numFmt = new Intl.NumberFormat();
+  const graphemeSeg = typeof Intl !== 'undefined' && Intl.Segmenter
+    ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+    : null;
+  const fmtNum = (n) => numFmt.format(Number.isFinite(n) ? n : 0);
+  const graphemes = (text) => (graphemeSeg ? Array.from(graphemeSeg.segment(text), (s) => s.segment) : Array.from(text));
 
   if (!live) {
     const tone = params.get('tone');
@@ -144,7 +150,7 @@
   }
 
   addEventListener('keydown', (e) => {
-    if (e.key !== 'Escape' || e.defaultPrevented) return;
+    if (e.key !== 'Escape' || e.isComposing || e.defaultPrevented) return;
     e.preventDefault();
     if (disarmAll()) return;
     const filter = $('filter');
@@ -165,8 +171,8 @@
 
   // ---- Cards ---------------------------------------------------------------------
   function monogram(shortName) {
-    const chars = Array.from(shortName.replace(/[^\p{L}\p{N}]/gu, ''));
-    return (chars.slice(0, 2).join('') || '?').toUpperCase();
+    const chars = graphemes(shortName).filter((g) => /\p{L}|\p{N}/u.test(g));
+    return (chars.slice(0, 2).join('') || '?').toLocaleUpperCase();
   }
 
   function createCard(id) {
@@ -179,9 +185,12 @@
     const text = el('div', 'ext-text');
     const title = el('div', 'ext-title');
     const name = el('h3', 'ext-name');
+    name.setAttribute('dir', 'auto');
     const ver = el('span', 'ext-ver num');
+    ver.setAttribute('dir', 'ltr');
     title.append(name, ver);
     const desc = el('p', 'sh-dim ext-desc');
+    desc.setAttribute('dir', 'auto');
     text.append(title, desc);
     head.append(mono, text);
 
@@ -218,8 +227,11 @@
     card.name.textContent = ext.name;
     card.name.title = ext.name + '\n' + ext.id;
     card.ver.textContent = ext.version;
+    card.ver.title = ext.version;
     card.ver.hidden = !ext.version;
-    card.desc.textContent = ext.description || 'No description.';
+    const descText = ext.description || 'No description.';
+    card.desc.textContent = descText;
+    card.desc.title = ext.description || '';
 
     card.pin.setAttribute('aria-pressed', String(ext.pinned));
     card.pinLabel.textContent = ext.pinned ? 'Pinned' : 'Pin';
@@ -229,7 +241,7 @@
       : 'Pin to show this extension in your sidebar.';
 
     card.sw.setAttribute('aria-checked', String(ext.enabled));
-    card.sw.setAttribute('aria-label', 'Turn on ' + ext.name);
+    card.sw.setAttribute('aria-label', (ext.enabled ? 'Turn off ' : 'Turn on ') + ext.name);
     card.sw.disabled = !ext.mayDisable;
     card.sw.title = ext.mayDisable
       ? ext.enabled ? 'On. Click to turn it off.' : 'Off. Click to turn it on.'
@@ -255,11 +267,26 @@
     disabled: 'No extension is turned off.',
   };
 
+  const scrollBox = $('scroll');
+  function updateScrollFades() {
+    if (!scrollBox) return;
+    scrollBox.dataset.canScrollTop = String(scrollBox.scrollTop > 2);
+    scrollBox.dataset.canScrollBottom = String(scrollBox.scrollTop + scrollBox.clientHeight < scrollBox.scrollHeight - 2);
+  }
+  if (scrollBox) {
+    scrollBox.addEventListener('scroll', updateScrollFades, { passive: true });
+    if (typeof ResizeObserver === 'function') new ResizeObserver(updateScrollFades).observe(scrollBox);
+  }
+
   function render() {
     if (!loaded) return;
     const total = list.length;
     const pinned = list.filter((e) => e.pinned).length;
-    $('count').textContent = total + ' installed' + (pinned ? ' · ' + pinned + ' pinned' : '');
+    const countEl = $('count');
+    countEl.hidden = total === 0;
+    countEl.textContent = total
+      ? fmtNum(total) + ' installed' + (pinned ? ' · ' + fmtNum(pinned) + ' pinned' : '')
+      : '';
 
     const has = total > 0;
     $('toolbar').hidden = !has;
@@ -271,7 +298,7 @@
       enabled: list.filter((e) => e.enabled).length,
       disabled: list.filter((e) => !e.enabled).length,
     };
-    for (const n of document.querySelectorAll('[data-n]')) n.textContent = String(counts[n.dataset.n]);
+    for (const n of document.querySelectorAll('[data-n]')) n.textContent = fmtNum(counts[n.dataset.n]);
     for (const b of document.querySelectorAll('[data-view]')) {
       b.setAttribute('aria-pressed', String(b.dataset.view === view));
     }
@@ -307,7 +334,9 @@
 
     const none = $('none');
     none.hidden = !has || shown.length > 0;
+    none.setAttribute('dir', 'auto');
     none.textContent = q ? 'No extension matches “' + $('filter').value.trim() + '”.' : NONE_TEXT[view];
+    requestAnimationFrame(updateScrollFades);
   }
 
   for (const b of document.querySelectorAll('[data-view]')) {

@@ -676,6 +676,10 @@ void AssShieldProxyingURLLoaderFactory::MaybeProxyRequest(
   if (!profile) {
     return;
   }
+  const ShieldEvalConfig initial_cfg = ReadShieldEvalConfig(profile);
+  if (initial_cfg.level == 0 && !initial_cfg.strip_tracking) {
+    return;
+  }
 
   std::string top_frame_host;
   if (isolation_info.top_frame_origin().has_value() &&

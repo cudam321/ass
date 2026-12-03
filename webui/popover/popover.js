@@ -14,6 +14,8 @@
 // the page runs under `trusted-types 'none'`. Opened without `chrome.send`
 // (loopback preview), it renders a local sample state.
 
+import { renderArt } from '../dot-art.js';
+
 (() => {
   'use strict';
 
@@ -26,6 +28,8 @@
   const root = document.querySelector('.pop');
   const MAX_SPACES = 12;
   const CONTRAST_FLOOR = (api && api.CONTRAST_FLOOR) || 7.5;
+  const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+  const scrollBehavior = () => (reducedMotion.matches ? 'auto' : 'smooth');
 
   // ------------------------------------------------------------------ icons
   // The 36 Space icons. Identical list in webui/chrome/chrome.js and
@@ -171,6 +175,14 @@
       ['circle', { cx: 10.5, cy: 8, r: 1.6 }],
     ],
     chevron: [['path', { d: 'M4.5 6.5 8 10l3.5-3.5' }]],
+    keyExchange: [
+      ['circle', { cx: 5.5, cy: 8.5, r: 2.5 }],
+      ['path', { d: 'M8 8.5h5.5M11.5 8.5v2.2' }],
+    ],
+    identity: [
+      ['rect', { x: 2.5, y: 3.25, width: 11, height: 9.5, rx: 1.8 }],
+      ['path', { d: 'M5.25 6.75h5.5M5.25 9.5h3.5' }],
+    ],
     more: [
       ['circle', { class: 'fill', cx: 3.75, cy: 8, r: 1.2 }],
       ['circle', { class: 'fill', cx: 8, cy: 8, r: 1.2 }],
@@ -206,6 +218,60 @@
     ['custom', 'Custom', null],
   ];
   const THEME_IDS = THEMES.map((t) => t[0]);
+
+  const START_ART_STYLES = [
+    ['mark', 'ass Mark'],
+    ['topo', 'Topo'],
+    ['orbital', 'Orbital'],
+    ['waves', 'Waves'],
+    ['grid', 'Grid'],
+    ['constellation', 'Constellation'],
+    ['dunes', 'Dunes'],
+    ['helix', 'Helix'],
+    ['moire', 'Moiré'],
+    ['prism', 'Prism'],
+    ['radar', 'Radar'],
+    ['ripple', 'Ripple'],
+    ['horizon', 'Horizon'],
+    ['lissajous', 'Lissajous'],
+    ['spiral', 'Spiral'],
+    ['aurora', 'Aurora'],
+    ['caustics', 'Caustics'],
+    ['eclipse', 'Eclipse'],
+    ['pendulum', 'Pendulum'],
+    ['vortex', 'Vortex'],
+    ['flock', 'Flock'],
+    ['quasicrystal', 'Quasicrystal'],
+    ['rings', 'Rings'],
+    ['turing', 'Turing'],
+    ['rain', 'Rain'],
+    ['none', 'Minimal'],
+  ];
+
+  function hslToHex(h, s, l) {
+    const s1 = s / 100;
+    const l1 = l / 100;
+    const k = (n) => (n + h / 30) % 12;
+    const a = s1 * Math.min(l1, 1 - l1);
+    const f = (n) => Math.round(255 * (l1 - a * Math.max(-1, Math.min(k(n) - 3, 9 - k(n), 1))));
+    return '#' + [f(0), f(8), f(4)].map((v) => v.toString(16).padStart(2, '0')).join('');
+  }
+
+  function inspirePairFallback() {
+    const ratioFn = api && typeof api.ratio === 'function' ? api.ratio : null;
+    if (ratioFn) {
+      for (let i = 0; i < 64; i++) {
+        const darkBg = Math.random() < 0.6;
+        const h1 = Math.random() * 360;
+        const h2 = (h1 + (Math.random() < 0.5 ? 0 : 140 + Math.random() * 80)) % 360;
+        const ground = hslToHex(h1, 18 + Math.random() * 44, darkBg ? 5 + Math.random() * 8 : 92 + Math.random() * 6);
+        const ink = hslToHex(h2, 18 + Math.random() * 55, darkBg ? 84 + Math.random() * 12 : 8 + Math.random() * 10);
+        if (ratioFn(ink, ground) >= CONTRAST_FLOOR) return { ink, ground };
+      }
+    }
+    const pick = CUSTOM_PICKS[Math.floor(Math.random() * CUSTOM_PICKS.length)];
+    return { ink: pick[0], ground: pick[1] };
+  }
 
   const SHIELD_SUB = {
     standard: 'Blocks ads & trackers',
@@ -284,13 +350,21 @@
   function send(method, payload) {
     if (hasBridge) chrome.send(method, payload === undefined ? [] : [payload]);
   }
+  function cancelDraftIfPending() {
+    if (form && form.isDraft && !form.committed && !form.cancelled) {
+      form.cancelled = true;
+      send('ass.chrome.cancelDraftSpace');
+    }
+  }
   function close() {
+    cancelDraftIfPending();
     send('ass.popover.close');
   }
   function act(method, payload) {
     send(method, payload);
     close();
   }
+  window.addEventListener('pagehide', cancelDraftIfPending);
 
   // ------------------------------------------------------------------ state
   let state = null;
@@ -316,6 +390,22 @@
       perms[key] = options.includes(sp[key]) ? sp[key] : usual;
     }
     s.sitePermissions = perms;
+    const rawTls = s.tls && typeof s.tls === 'object' ? s.tls : {};
+    const validTiers = new Set(['pq-hybrid', 'pq', 'classical', 'warn', 'none', 'pending', 'unknown']);
+    const normTier = (v, fallback) => (validTiers.has(v) ? v : fallback);
+    s.tls = {
+      scheme: text(rawTls.scheme, 16),
+      state: text(rawTls.state, 16),
+      summary: text(rawTls.summary, 32),
+      reason: text(rawTls.reason, 48),
+      protocol: text(rawTls.protocol, 24),
+      cipher: text(rawTls.cipher, 32),
+      keyExchange: text(rawTls.keyExchange, 64),
+      keyExchangeGroupName: text(rawTls.keyExchangeGroupName, 32),
+      keyExchangeTier: normTier(rawTls.keyExchangeTier, 'unknown'),
+      identity: text(rawTls.identity, 64),
+      identityTier: normTier(rawTls.identityTier, 'unknown'),
+    };
     if (!['standard', 'strict', 'off'].includes(s.shieldLevel)) s.shieldLevel = 'standard';
     s.shieldBlockedCount = Number.isInteger(s.shieldBlockedCount) && s.shieldBlockedCount > 0 ? s.shieldBlockedCount : 0;
     s.totalRamMb = Number.isFinite(s.totalRamMb) && s.totalRamMb > 0 ? Math.round(s.totalRamMb) : 0;
@@ -351,20 +441,46 @@
 
   function buildSpaceForm() {
     const editing = kind === 'space-edit' ? state.spaces.find((s) => s.id === param) : null;
+    const isDraft = kind === 'space-new' && (param === '__draft__' || !param);
+    const draftSpace = isDraft ? state.spaces.find((s) => s.id === '__draft__' || s.isDraft) : null;
+    const activeSpace = state.spaces.find((s) => s.id === state.activeSpaceId);
+    const src = editing || draftSpace;
     const isNew = !editing;
-    const full = isNew && state.spaces.length >= MAX_SPACES;
-    const used = new Set(state.spaces.map((s) => iconId(s.icon)));
-    const custom = editing && /^#[0-9a-f]{6}$/i.test(editing.customInk || '') && /^#[0-9a-f]{6}$/i.test(editing.customGround || '')
-      ? { ink: editing.customInk.toLowerCase(), ground: editing.customGround.toLowerCase() }
+    const committedSpaces = state.spaces.filter((s) => !s.isDraft && s.id !== '__draft__');
+    const full = isNew && committedSpaces.length >= MAX_SPACES;
+    const used = new Set(committedSpaces.map((s) => iconId(s.icon)));
+    const custom = src && /^#[0-9a-f]{6}$/i.test(src.customInk || '') && /^#[0-9a-f]{6}$/i.test(src.customGround || '')
+      ? { ink: src.customInk.toLowerCase(), ground: src.customGround.toLowerCase() }
       : { ink: '#000000', ground: '#ffffff' };
+    const srcArt = src && src.startArt && typeof src.startArt === 'object' ? src.startArt : null;
+    const initialArtStyle = srcArt && typeof srcArt.style === 'string' && srcArt.style
+      ? srcArt.style
+      : 'mark';
+    const initialArtMotion = srcArt && srcArt.motion === 'still' ? 'still' : 'gentle';
+    // The Space's own picture: its dots and the photo itself. Both go back
+    // with every save, whichever artwork is chosen, because the browser
+    // replaces a Space's start art whole.
+    const initialArtGrid = srcArt && srcArt.imageGrid && typeof srcArt.imageGrid === 'object'
+      ? srcArt.imageGrid
+      : null;
+    const initialArtPhoto = srcArt && api && typeof api.sanitizeImageDataUrl === 'function'
+      ? api.sanitizeImageDataUrl(srcArt.imageDataUrl)
+      : null;
 
     form = {
       id: editing ? editing.id : null,
-      icon: editing ? iconId(editing.icon) : SPACE_ICON_IDS.find((i) => !used.has(i)) || 'circle',
-      themeId: editing && THEME_IDS.includes(editing.themeId) ? editing.themeId : 'inherit',
+      isDraft,
+      committed: false,
+      cancelled: false,
+      icon: src ? iconId(src.icon) : SPACE_ICON_IDS.find((i) => !used.has(i)) || 'circle',
+      themeId: src && THEME_IDS.includes(src.themeId) ? src.themeId : 'inherit',
       ink: custom.ink,
       ground: custom.ground,
-      profile: (editing && editing.profileLabel) || state.profiles[0] || 'Personal',
+      startArt: initialArtStyle,
+      startArtMotion: initialArtMotion,
+      startArtImageGrid: initialArtGrid,
+      startArtPhoto: initialArtPhoto,
+      profile: (src && src.profileLabel) || (activeSpace && activeSpace.profileLabel) || state.profiles[0] || 'Personal',
       deleteArmed: false,
       deleteTimer: 0,
       full,
@@ -397,7 +513,7 @@
     name.maxLength = 24;
     name.placeholder = 'Design, Travel, Side project';
     name.spellcheck = false;
-    name.value = editing ? editing.name || '' : '';
+    name.value = src ? src.name || '' : '';
     nameField.append(nameLab, name);
     form.name = name;
 
@@ -413,14 +529,14 @@
       b.setAttribute('role', 'radio');
       b.dataset.icon = id;
       b.append(svg(parts));
-      b.addEventListener('click', () => setIcon(id));
+      b.addEventListener('click', () => setIcon(id, true));
       b.addEventListener('keydown', (e) => {
         const step = { ArrowRight: 1, ArrowDown: 6, ArrowLeft: -1, ArrowUp: -6 }[e.key];
         if (!step) return;
         e.preventDefault();
         const n = SPACE_ICON_IDS.length;
         const next = SPACE_ICON_IDS[(SPACE_ICON_IDS.indexOf(id) + step + n) % n];
-        setIcon(next);
+        setIcon(next, true);
         grid.querySelector(`[data-icon="${next}"]`).focus();
       });
       grid.append(b);
@@ -428,28 +544,43 @@
     iconField.append(iconLab, grid);
     form.grid = grid;
 
-    // Theme
+    // Theme (Unified Tactile Color Studio)
     const themeField = el('div', 'field');
     const themeLab = el('div', 'field-lab', 'Theme');
     themeLab.id = 'space-theme-lab';
-    const themeGrid = el('div', 'theme-grid');
-    themeGrid.setAttribute('role', 'group');
-    themeGrid.setAttribute('aria-labelledby', 'space-theme-lab');
-    for (const [id, label, pair] of THEMES) {
-      const b = button('theme-chip');
-      b.dataset.theme = id;
-      const sw = el('span', 'swatch');
-      sw.setAttribute('aria-hidden', 'true');
-      if (pair) setPair(sw, pair[0], pair[1]);
-      if (id === 'custom') form.customSwatch = sw;
-      b.append(sw, el('span', '', label));
-      b.addEventListener('click', () => setTheme(id, true));
-      themeGrid.append(b);
+    const colorStudioHost = el('div', 'color-studio-host');
+    themeField.append(themeLab, colorStudioHost);
+    form.colorStudioHost = colorStudioHost;
+
+    // Start Artwork (live rendered dot-art thumbnails)
+    const artField = el('div', 'field');
+    const artLab = el('div', 'field-lab', 'Start Artwork');
+    artLab.id = 'space-art-lab';
+    const artStrip = el('div', 'art-strip');
+    artStrip.setAttribute('role', 'group');
+    artStrip.setAttribute('aria-labelledby', 'space-art-lab');
+    const artChoices = [
+      ...(form.startArtImageGrid ? [['custom-image', 'Dot picture']] : []),
+      ...(form.startArtPhoto ? [['custom-photo', 'Picture']] : []),
+      ...START_ART_STYLES,
+    ];
+    if (!artChoices.some(([id]) => id === form.startArt)) form.startArt = 'mark';
+    form.artCanvases = [];
+    for (const [id, label] of artChoices) {
+      const b = button('art-card', label, label);
+      b.dataset.art = id;
+      const cv = el('canvas', 'art-thumb');
+      cv.width = 140;
+      cv.height = 88;
+      cv.setAttribute('aria-hidden', 'true');
+      const cap = el('span', 'art-name', label);
+      b.append(cv, cap);
+      b.addEventListener('click', () => setStartArt(id, true));
+      artStrip.append(b);
+      form.artCanvases.push({ id, canvas: cv });
     }
-    const customEl = buildCustomEditor();
-    themeField.append(themeLab, themeGrid, customEl);
-    form.themeGrid = themeGrid;
-    form.customEl = customEl;
+    artField.append(artLab, artStrip);
+    form.artStrip = artStrip;
 
     // Profile
     const profField = el('div', 'field');
@@ -474,7 +605,7 @@
     form.newRow = newRow;
     form.newName = newName;
 
-    bodyEl.append(nameField, iconField, themeField, profField);
+    bodyEl.append(nameField, iconField, themeField, artField, profField);
 
     // Footer
     const foot = el('footer', 'pop-foot');
@@ -489,7 +620,7 @@
     cancel.textContent = 'Cancel';
     const save = el('button', 'btn solid');
     save.type = 'submit';
-    save.textContent = 'Save';
+    save.textContent = isNew ? 'Create Space' : 'Save';
     end.append(cancel, save);
     foot.append(del, hint, end);
     form.save = save;
@@ -500,7 +631,10 @@
     root.replaceWith(f);
 
     // Behaviour
-    name.addEventListener('input', refresh);
+    name.addEventListener('input', () => {
+      refresh();
+      pushDraftPreview();
+    });
     cancel.addEventListener('click', close);
     del.addEventListener('click', onDelete);
     newName.addEventListener('keydown', (e) => {
@@ -522,139 +656,163 @@
       submit();
     });
 
-    setIcon(form.icon);
-    setTheme(form.themeId, false);
+    setIcon(form.icon, false);
+    mountSpaceColorStudio();
+    setStartArt(form.startArt, false);
+    renderArtThumbnails();
     renderProfiles();
     refresh();
+    const focusTarget = query.get('focus');
     requestAnimationFrame(() => {
-      name.focus();
-      name.select();
+      if (focusTarget === 'icon') {
+        grid.scrollIntoView({ block: 'nearest' });
+        const selected = grid.querySelector('[aria-checked="true"]') || grid.firstElementChild;
+        if (selected) selected.focus();
+      } else {
+        name.focus();
+        name.select();
+      }
     });
   }
 
-  function buildCustomEditor() {
-    const box = el('div', 'custom');
-    box.hidden = true;
-    box.setAttribute('role', 'group');
-    box.setAttribute('aria-label', 'Custom colors');
-
-    const row = (label, key) => {
-      const r = el('div', 'custom-row');
-      const lab = el('label', 'custom-lab', label);
-      const well = el('input', 'color-well');
-      well.type = 'color';
-      well.value = form[key];
-      well.setAttribute('aria-label', `${label} color`);
-      const hex = el('input', 'text-input');
-      hex.type = 'text';
-      hex.maxLength = 7;
-      hex.spellcheck = false;
-      hex.autocapitalize = 'off';
-      hex.value = form[key];
-      hex.id = `custom-${key}`;
-      lab.htmlFor = hex.id;
-      well.addEventListener('input', () => setColor(key, well.value));
-      hex.addEventListener('input', () => {
-        let v = hex.value.trim().toLowerCase();
-        if (/^[0-9a-f]{6}$/.test(v)) v = '#' + v;
-        const ok = /^#[0-9a-f]{6}$/.test(v);
-        hex.setAttribute('aria-invalid', String(!ok));
-        if (ok) setColor(key, v, hex);
-        else refresh();
-      });
-      hex.addEventListener('keydown', (e) => {
-        // Enter settles the field; it does not save the Space.
-        if (e.key === 'Enter' && !e.isComposing) {
-          e.preventDefault();
-          hex.blur();
-        }
-      });
-      hex.addEventListener('blur', () => {
-        hex.value = form[key];
-        hex.setAttribute('aria-invalid', 'false');
-        refresh();
-      });
-      r.append(lab, well, hex);
-      form[`${key}Well`] = well;
-      form[`${key}Hex`] = hex;
-      return r;
+  function buildStartArtPayload() {
+    const out = {
+      style: form.startArt || 'mark',
+      motion: form.startArtMotion === 'still' ? 'still' : 'gentle',
     };
+    if (form.startArtImageGrid) out.imageGrid = form.startArtImageGrid;
+    if (form.startArtPhoto) out.imageDataUrl = form.startArtPhoto;
+    return out;
+  }
 
-    const foot = el('div', 'custom-foot');
-    const preview = el('span', 'custom-preview', 'Aa');
-    preview.setAttribute('aria-hidden', 'true');
-    const contrast = el('span', 'contrast');
-    contrast.setAttribute('role', 'status');
-    contrast.setAttribute('aria-live', 'polite');
-    const swap = button('btn small', 'Swap ink and ground', 'Swap ink and ground');
-    swap.append(svg(ICON.swap), document.createTextNode('Swap'));
-    swap.addEventListener('click', () => {
-      const { ink, ground } = form;
-      form.ink = ground;
-      form.ground = ink;
-      syncColorFields();
+  function buildSpacePayload() {
+    const trimmed = form.name.value.trim().slice(0, 24);
+    const payload = {
+      name: trimmed || (form.isDraft ? 'New Space' : ''),
+      icon: form.icon,
+      profileLabel: form.profile,
+      themeId: form.themeId,
+      startArt: buildStartArtPayload(),
+    };
+    if (form.themeId === 'custom') {
+      if (contrastRatio() >= CONTRAST_FLOOR) {
+        payload.customInk = form.ink;
+        payload.customGround = form.ground;
+      }
+    }
+    return payload;
+  }
+
+  function pushDraftPreview() {
+    if (!form || !form.isDraft || form.committed || form.cancelled) return;
+    send('ass.chrome.updateDraftSpace', buildSpacePayload());
+  }
+
+  function resolveActiveSpacePair() {
+    if (form.themeId === 'custom') {
+      return { ink: form.ink, ground: form.ground };
+    }
+    const preset = THEMES.find(([id]) => id === form.themeId);
+    if (preset && preset[2]) {
+      return { ink: preset[2][0], ground: preset[2][1] };
+    }
+    const dark = matchMedia('(prefers-color-scheme: dark)').matches;
+    return dark ? { ink: '#ffffff', ground: '#121212' } : { ink: '#000000', ground: '#ffffff' };
+  }
+
+  function renderArtThumbnails() {
+    if (!form || !form.artCanvases) return;
+    const { ink, ground } = resolveActiveSpacePair();
+    for (const { id, canvas } of form.artCanvases) {
+      canvas.style.setProperty('--thumb-ground', ground);
+      if (id === 'custom-photo') {
+        drawPhotoThumbnail(canvas, form.startArtPhoto);
+        continue;
+      }
+      try {
+        renderArt(canvas, id, {
+          ink,
+          ground,
+          pattern: 'honeycomb',
+          shape: 'round',
+          imageGrid: id === 'custom-image' ? form.startArtImageGrid : undefined,
+        });
+      } catch {}
+    }
+  }
+
+  // The photo itself, covering the thumbnail. It is drawn once: it does not
+  // change with the Space's colors.
+  function drawPhotoThumbnail(canvas, url) {
+    if (canvas.dataset.photo === '1') return;
+    canvas.dataset.photo = '1';
+    const img = new Image();
+    img.decoding = 'async';
+    img.src = url;
+    img.decode().then(() => {
+      const w = canvas.width;
+      const h = canvas.height;
+      const scale = Math.max(w / img.naturalWidth, h / img.naturalHeight);
+      const dw = img.naturalWidth * scale;
+      const dh = img.naturalHeight * scale;
+      const ctx = canvas.getContext('2d');
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, w, h);
+      ctx.drawImage(img, (w - dw) / 2, (h - dh) / 2, dw, dh);
+    }, () => {});
+  }
+
+  function mountSpaceColorStudio() {
+    if (!form || !form.colorStudioHost || !window.assColorPicker) return;
+    const initialPair = resolveActiveSpacePair();
+    const applyStudioValue = (v, commit) => {
+      if (!v || v.mode === 'inherit' || v.mode === 'system' || !v.ink || !v.ground) {
+        form.themeId = 'inherit';
+      } else {
+        const hit = THEMES.find(([id, , pair]) => pair && pair[0] === v.ink && pair[1] === v.ground);
+        if (hit) {
+          form.themeId = hit[0];
+        } else {
+          form.themeId = 'custom';
+          form.ink = v.ink.toLowerCase();
+          form.ground = v.ground.toLowerCase();
+        }
+      }
+      renderArtThumbnails();
       refresh();
+      if (commit || form.isDraft) pushDraftPreview();
+    };
+    form.colorStudio = window.assColorPicker.mount(form.colorStudioHost, {
+      compact: true,
+      allowInherit: true,
+      value: form.themeId === 'inherit'
+        ? { mode: 'inherit' }
+        : { mode: 'custom', ink: initialPair.ink, ground: initialPair.ground },
+      onPreview: (v) => applyStudioValue(v, false),
+      onChange: (v) => applyStudioValue(v, true),
     });
-    foot.append(preview, contrast, swap);
-    form.preview = preview;
-    form.contrast = contrast;
-
-    const picks = el('div', 'custom-picks');
-    picks.setAttribute('role', 'group');
-    picks.setAttribute('aria-label', 'Suggested pairs');
-    for (const [ink, ground] of CUSTOM_PICKS) {
-      const b = button('custom-pick', `Ink ${ink} on ${ground}`, `${ink} on ${ground}`);
-      const sw = el('span', 'swatch');
-      setPair(sw, ink, ground);
-      b.append(sw);
-      b.addEventListener('click', () => {
-        form.ink = ink;
-        form.ground = ground;
-        syncColorFields();
-        refresh();
-      });
-      picks.append(b);
-    }
-
-    box.append(picks, row('Ink', 'ink'), row('Ground', 'ground'), foot);
-    return box;
   }
 
-  function setColor(key, value, from) {
-    form[key] = value.toLowerCase();
-    if (from !== form[`${key}Hex`]) form[`${key}Hex`].value = form[key];
-    if (form[`${key}Well`].value !== form[key]) form[`${key}Well`].value = form[key];
-    refresh();
-  }
-
-  function syncColorFields() {
-    for (const key of ['ink', 'ground']) {
-      form[`${key}Hex`].value = form[key];
-      form[`${key}Hex`].setAttribute('aria-invalid', 'false');
-      form[`${key}Well`].value = form[key];
-    }
-  }
-
-  function setIcon(id) {
+  function setIcon(id, fromUser) {
     form.icon = iconId(id);
     for (const b of form.grid.children) {
       const on = b.dataset.icon === form.icon;
       b.setAttribute('aria-checked', String(on));
       b.tabIndex = on ? 0 : -1;
     }
+    if (fromUser) pushDraftPreview();
   }
 
-  function setTheme(id, fromClick) {
-    form.themeId = THEME_IDS.includes(id) ? id : 'inherit';
-    for (const b of form.themeGrid.children) {
-      b.setAttribute('aria-pressed', String(b.dataset.theme === form.themeId));
+  function setStartArt(id, fromUser) {
+    form.startArt = id || 'mark';
+    for (const b of form.artStrip.children) {
+      const on = b.dataset.art === form.startArt;
+      b.setAttribute('aria-pressed', String(on));
+      if (on && fromUser) {
+        b.scrollIntoView({ inline: 'nearest', block: 'nearest', behavior: scrollBehavior() });
+      }
     }
-    const showCustom = form.themeId === 'custom';
-    form.customEl.hidden = !showCustom;
-    if (showCustom && fromClick) {
-      requestAnimationFrame(() => form.customEl.scrollIntoView({ block: 'nearest', behavior: 'smooth' }));
-    }
-    refresh();
+    if (fromUser) pushDraftPreview();
   }
 
   const contrastRatio = () => (api && typeof api.ratio === 'function' ? api.ratio(form.ink, form.ground) : 21);
@@ -662,27 +820,15 @@
   // One place decides what Save may do and what the footer says.
   function refresh() {
     const isCustom = form.themeId === 'custom';
-    const hexOk = ['ink', 'ground'].every((k) => form[`${k}Hex`].getAttribute('aria-invalid') !== 'true');
     const ratio = contrastRatio();
-    const contrastOk = !isCustom || (hexOk && ratio >= CONTRAST_FLOOR);
-
-    // Live preview and the Custom chip's own swatch.
-    setPair(form.preview, form.ink, form.ground);
-    setPair(form.customSwatch, form.ink, form.ground);
-    form.customSwatch.classList.toggle('is-open', !isCustom);
-    const level = ratio >= 7 ? 'AAA' : ratio >= 4.5 ? 'AA' : 'Low';
-    form.contrast.textContent = `${ratio.toFixed(1)} : 1 · ${ratio >= CONTRAST_FLOOR ? level : 'Too low'}`;
-    form.contrast.dataset.ok = String(ratio >= CONTRAST_FLOOR);
-
+    const contrastOk = !isCustom || ratio >= CONTRAST_FLOOR;
     const named = form.name.value.trim().length > 0;
     form.save.disabled = form.full || !named || !contrastOk;
     form.hint.textContent = form.full
       ? 'Up to 12 Spaces'
-      : !contrastOk && hexOk
+      : !contrastOk
         ? `Needs ≥ ${CONTRAST_FLOOR} : 1 contrast`
-        : !contrastOk
-          ? 'Colors are written #rrggbb'
-          : '';
+        : '';
   }
 
   function renderProfiles() {
@@ -697,6 +843,7 @@
       b.addEventListener('click', () => {
         form.profile = label;
         renderProfiles();
+        pushDraftPreview();
       });
       return b;
     });
@@ -726,6 +873,7 @@
     }
     form.profile = label;
     toggleNewProfile(false);
+    pushDraftPreview();
   }
 
   function onDelete() {
@@ -748,18 +896,15 @@
   function submit() {
     refresh();
     if (form.save.disabled) return;
-    const payload = {
-      name: form.name.value.trim().slice(0, 24),
-      icon: form.icon,
-      profileLabel: form.profile,
-      themeId: form.themeId,
-    };
-    if (form.themeId === 'custom') {
-      payload.customInk = form.ink;
-      payload.customGround = form.ground;
+    const payload = buildSpacePayload();
+    if (form.isDraft) {
+      form.committed = true;
+      act('ass.chrome.commitDraftSpace', payload);
+    } else if (form.id) {
+      act('ass.chrome.updateSpace', { id: form.id, ...payload });
+    } else {
+      act('ass.chrome.createSpace', payload);
     }
-    if (form.id) act('ass.chrome.updateSpace', { id: form.id, ...payload });
-    else act('ass.chrome.createSpace', payload);
   }
 
   // ====================================================================
@@ -772,7 +917,8 @@
     if (state.isInsecure) return ['insecure', 'Not secure', ICON.warn];
     if (/^https:/i.test(url)) return ['secure', 'Secure', ICON.lock];
     if (/^file:/i.test(url)) return ['internal', 'Local file', ICON.internal];
-    return ['internal', 'ass page', ICON.internal];
+    if (state.activeAssHost || /^(ass|chrome):/i.test(url)) return ['internal', 'ass page', ICON.internal];
+    return ['internal', 'Browser page', ICON.internal];
   }
 
   function siteHost() {
@@ -826,6 +972,47 @@
     return changed.length === 1 ? first : `${first}, ${changed.length - 1} more`;
   }
 
+  function connSummary(t, isWebConn) {
+    if (!isWebConn) return 'Built-in browser page';
+    if (t.scheme === 'http') return 'Not encrypted';
+    if (t.state === 'pending') return 'Connecting…';
+    if (t.reason) return t.reason;
+    const tier = t.keyExchangeTier || '';
+    if (tier === 'pq' || tier === 'pq-hybrid') return 'Quantum-safe';
+    if (tier === 'classical') return 'Standard encryption';
+    return 'Encrypted';
+  }
+
+  function connKexCopy(t, insecure) {
+    if (t.scheme === 'http' || (insecure && !t.keyExchangeGroupName)) {
+      return ['Not encrypted', 'Anyone on your Wi-Fi can read this page'];
+    }
+    const g = t.keyExchangeGroupName === 'MLKEM1024' ? 'ML-KEM-1024' : (t.keyExchangeGroupName || '');
+    const tier = t.keyExchangeTier || '';
+    if (tier === 'pq' || tier === 'pq-hybrid') {
+      return ['Quantum-safe', g ? `Protected against future decryption · ${g}` : 'Protected against future decryption'];
+    }
+    if (tier === 'classical') {
+      return ['Standard encryption', g ? `Older lock · ${g}` : 'Older lock (not quantum-safe yet)'];
+    }
+    return [t.keyExchange || 'Encrypted', g || ''];
+  }
+
+  function connIdCopy(t, insecure) {
+    if (t.scheme === 'http' || (insecure && t.identityTier === 'none')) {
+      return ['Not verified', 'This site has no security certificate'];
+    }
+    if (t.identityTier === 'warn') {
+      return ['Certificate warning', t.reason || 'Site identity could not be verified'];
+    }
+    const raw = String(t.identity || '');
+    const algo = raw.replace(/^Classical\s*\((.+)\)$/i, '$1').replace(/^Verified\s*\((.+)\)$/i, '$1').trim();
+    if (t.identityTier === 'pq' || t.identityTier === 'pq-hybrid') {
+      return ['Quantum-safe ID', algo || 'Post-quantum certificate'];
+    }
+    return ['Verified (standard)', algo ? `${algo} · quantum IDs roll out 2027` : 'Standard certificate · quantum IDs roll out 2027'];
+  }
+
   function buildSite() {
     // The page's height follows its content so the widget can be fitted to it.
     document.documentElement.classList.add('is-site');
@@ -858,7 +1045,7 @@
     const extBody = el('div', 'site-ext');
     ext.sec.append(extBody);
 
-    // Settings: Tracking Protection, then Site Permissions.
+    // Settings: Tracking Protection, Site Permissions, and Connection.
     const set = siteSection('Settings', 'site-set-title');
     const card = el('div', 'card site-card');
 
@@ -906,8 +1093,13 @@
 
     const permList = el('div', 'perm-list');
     permList.id = 'site-perms';
+    permList.dataset.open = 'false';
+    permList.inert = true;
+    permList.setAttribute('aria-hidden', 'true');
     permList.setAttribute('role', 'group');
     permList.setAttribute('aria-label', 'Site permissions');
+    const permInner = el('div', 'perm-list-inner');
+    const permBody = el('div', 'perm-list-body');
     const permRows = SITE_PERMISSIONS.map(([key, label, options, usual]) => {
       const row = el('div', 'perm-item');
       const lab = el('span', 'perm-label', label);
@@ -930,10 +1122,59 @@
         return b;
       });
       row.append(lab, ps);
-      permList.append(row);
+      permBody.append(row);
       return { key, usual, buttons };
     });
-    card.append(shield, permToggle, permList);
+    permInner.append(permBody);
+    permList.append(permInner);
+
+    // Connection: folded disclosure item inside Settings (2-row PQ Inspector).
+    const connToggle = button('site-row perm-toggle conn-toggle');
+    connToggle.setAttribute('aria-controls', 'site-conn');
+    const connHeadBadge = el('span', 'site-badge soft conn-head-badge');
+    connHeadBadge.setAttribute('aria-hidden', 'true');
+    const connHeadText = el('span', 'row-text');
+    const connSub = el('span', 'row-sub num');
+    connHeadText.append(el('span', 'row-title', 'Connection'), connSub);
+    const connChev = svg(ICON.chevron, 'chev');
+    connToggle.append(connHeadBadge, connHeadText, connChev);
+    connToggle.addEventListener('click', () => {
+      site.connOpen = !site.connOpen;
+      renderSite();
+    });
+
+    const connDrawer = el('div', 'perm-list conn-drawer');
+    connDrawer.id = 'site-conn';
+    connDrawer.dataset.open = 'false';
+    connDrawer.inert = true;
+    connDrawer.setAttribute('aria-hidden', 'true');
+    connDrawer.setAttribute('role', 'group');
+    connDrawer.setAttribute('aria-label', 'Main page connection details');
+    const connInner = el('div', 'perm-list-inner');
+    const connBody = el('div', 'conn-drawer-body');
+    const makeConnRow = (labelText) => {
+      const row = el('div', 'site-row conn-row');
+      const badge = el('span', 'site-badge conn-badge');
+      badge.setAttribute('aria-hidden', 'true');
+      const text = el('div', 'row-text');
+      const lab = el('div', 'conn-lab', labelText);
+      const val = el('div', 'conn-val');
+      const detail = el('div', 'conn-detail num');
+      text.append(lab, val, detail);
+      row.append(badge, text);
+      return { row, badge, val, detail };
+    };
+    const connKex = makeConnRow('Connection lock');
+    const connId = makeConnRow('Site identity');
+    const connFoot = el('div', 'conn-cap');
+    const connCapText = el('span', 'conn-cap-text');
+    const connProto = el('span', 'conn-cap-proto num');
+    connFoot.append(connCapText, connProto);
+    connBody.append(connKex.row, connId.row, connFoot);
+    connInner.append(connBody);
+    connDrawer.append(connInner);
+
+    card.append(shield, permToggle, permList, connToggle, connDrawer);
     set.sec.append(card);
 
     // Browser pages: Theme, AI Agents, Settings.
@@ -976,7 +1217,9 @@
     menu.setAttribute('role', 'menu');
     menu.setAttribute('aria-label', 'More site actions');
     menu.tabIndex = -1;
-    menu.hidden = true;
+    menu.dataset.open = 'false';
+    menu.inert = true;
+    menu.setAttribute('aria-hidden', 'true');
     const menuItem = (label, onPick) => {
       const b = el('button', 'site-menu-item', label);
       b.type = 'button';
@@ -998,6 +1241,8 @@
     menuSep();
     menuItem('All Site Settings', () => act('ass.chrome.openPage', { page: 'settings', query: '#privacy' }));
 
+    let menuKbNav = false;
+    let menuLastPt = null;
     menu.addEventListener('keydown', (e) => {
       const list = [...menu.querySelectorAll('.site-menu-item:not(:disabled)')];
       if (e.key === 'Tab') {
@@ -1012,10 +1257,20 @@
       else if (e.key === 'End') next = list.length - 1;
       if (next >= 0 && list[next]) {
         e.preventDefault();
+        menuKbNav = true;
         list[next].focus();
       }
     });
     menu.addEventListener('pointermove', (e) => {
+      if (menuKbNav) {
+        if (!menuLastPt) {
+          menuLastPt = { x: e.clientX, y: e.clientY };
+          return;
+        }
+        if (Math.hypot(e.clientX - menuLastPt.x, e.clientY - menuLastPt.y) < 3) return;
+        menuKbNav = false;
+      }
+      menuLastPt = { x: e.clientX, y: e.clientY };
       const item = e.target.closest && e.target.closest('.site-menu-item');
       if (item && !item.disabled && document.activeElement !== item) item.focus({ preventScroll: true });
     });
@@ -1034,10 +1289,18 @@
     wrap.append(tiles, ext.sec, set.sec, pages, foot);
     root.replaceWith(wrap);
     site = {
-      wrap, pageTiles, extBody, extCount, extKey: null, sBadge, sSub, levels,
-      permToggle, pSub, permList, permRows, permOpen: false,
+      wrap, pageTiles,
+      extBody, extCount, extKey: null, sBadge, sSub, levels,
+      permToggle, pSub, permList, permBody, permRows, permOpen: false, permCollapseTimer: 0,
+      connToggle, connHeadBadge, connSub, connDrawer, connBody, connKex, connId, connFoot,
+      connCapText, connProto, connOpen: !hasBridge && query.get('conn') === '1', connCollapseTimer: 0,
       status, statusIco, statusLabel, statusHost, find, more, menu, clearData, menuOpen: false,
+      setMenuInput: (focusFirst) => {
+        menuKbNav = Boolean(focusFirst);
+        menuLastPt = null;
+      },
       height: 0,
+      resizeRaf: 0,
     };
     renderSite();
   }
@@ -1081,9 +1344,12 @@
   function setSiteMenu(open, refocus, focusFirst) {
     if (!site || site.menuOpen === open) return;
     site.menuOpen = open;
-    site.menu.hidden = !open;
+    site.menu.dataset.open = String(open);
+    site.menu.inert = !open;
+    site.menu.setAttribute('aria-hidden', String(!open));
     site.more.setAttribute('aria-expanded', String(open));
     if (open) {
+      site.setMenuInput(focusFirst);
       const first = site.menu.querySelector('.site-menu-item:not(:disabled)');
       (focusFirst && first ? first : site.menu).focus({ preventScroll: true });
     } else if (refocus || site.menu.contains(document.activeElement)) {
@@ -1092,13 +1358,59 @@
     resizeSite();
   }
 
-  // Fits the widget to the content: nothing cut off, no blank space below.
-  // The widget's 1 px border takes 2 px of each side.
-  function resizeSite() {
-    const height = Math.min(680, Math.ceil(site.wrap.scrollHeight) + 2);
+  // Cubic-bezier(0.32, 0.72, 0, 1) — matches CSS `--ease-drawer` 1:1 so the
+  // native Liquid Glass window tracks the CSS accordion pixel-for-pixel.
+  function easeDrawer(t) {
+    if (t <= 0) return 0;
+    if (t >= 1) return 1;
+    let u = t;
+    for (let i = 0; i < 5; i++) {
+      const iu = 1 - u;
+      const x = 3 * iu * iu * u * 0.32 + u * u * u;
+      const dx = 3 * iu * iu * 0.32 - 6 * iu * u * 0.32 + 3 * u * u;
+      if (Math.abs(dx) < 1e-5) break;
+      u = Math.max(0, Math.min(1, u - (x - t) / dx));
+    }
+    const iu = 1 - u;
+    return 3 * iu * iu * u * 0.72 + 3 * iu * u * u * 1.0 + u * u * u;
+  }
+
+  function applySiteHeight(h) {
+    const height = Math.min(680, Math.round(h));
     if (height === site.height) return;
     site.height = height;
     if (hasBridge) chrome.send('ass.popover.resize', [{ width: 328, height }]);
+  }
+
+  function resizeSite(animate = false) {
+    if (site.resizeRaf) {
+      cancelAnimationFrame(site.resizeRaf);
+      site.resizeRaf = 0;
+    }
+    const permCurrent = site.permList.getBoundingClientRect().height;
+    const permTarget = site.permOpen ? site.permBody.scrollHeight : 0;
+    const connCurrent = site.connDrawer.getBoundingClientRect().height;
+    const connTarget = site.connOpen ? site.connBody.scrollHeight : 0;
+    const targetHeight = site.wrap.scrollHeight - permCurrent + permTarget - connCurrent + connTarget;
+    const endH = Math.min(680, Math.ceil(targetHeight) + 2);
+    const startH = site.height || endH;
+    if (!animate || reducedMotion.matches || !hasBridge || startH === endH) {
+      applySiteHeight(endH);
+      return;
+    }
+    const t0 = performance.now();
+    const dur = 200;
+    const step = (now) => {
+      const p = Math.min(1, (now - t0) / dur);
+      applySiteHeight(startH + (endH - startH) * easeDrawer(p));
+      if (p < 1) {
+        site.resizeRaf = requestAnimationFrame(step);
+      } else {
+        site.resizeRaf = 0;
+        applySiteHeight(endH);
+      }
+    };
+    site.resizeRaf = requestAnimationFrame(step);
   }
 
   function renderSite() {
@@ -1119,9 +1431,12 @@
     const sp = state.sitePermissions;
     const live = Boolean(sp.origin);
     if (!live) site.permOpen = false;
+    const wasPermOpen = site.permList.dataset.open === 'true';
     site.permToggle.disabled = !live;
     site.permToggle.setAttribute('aria-expanded', String(site.permOpen));
-    site.permList.hidden = !site.permOpen;
+    site.permList.dataset.open = String(site.permOpen);
+    site.permList.inert = !site.permOpen;
+    site.permList.setAttribute('aria-hidden', String(!site.permOpen));
     site.pSub.textContent = live ? permSummary(sp) : 'No per-site permissions on internal pages';
     for (const { key, usual, buttons } of site.permRows) {
       for (const b of buttons) {
@@ -1132,6 +1447,41 @@
     }
     site.clearData.disabled = !live;
 
+    // Connection: folded inside Settings card.
+    const connTls = state.tls || {};
+    const isWebConn = connTls.scheme === 'https' || connTls.scheme === 'http' || /^https?:/i.test(state.addressEdit || '');
+    if (!isWebConn) site.connOpen = false;
+    const wasConnOpen = site.connDrawer.dataset.open === 'true';
+    site.connToggle.disabled = !isWebConn;
+    site.connToggle.setAttribute('aria-expanded', String(site.connOpen));
+    site.connDrawer.dataset.open = String(site.connOpen);
+    site.connDrawer.inert = !site.connOpen;
+    site.connDrawer.setAttribute('aria-hidden', String(!site.connOpen));
+    site.connSub.textContent = connSummary(connTls, isWebConn);
+    const headAlert = isWebConn && Boolean(state.isInsecure);
+    site.connHeadBadge.dataset.tier = headAlert ? 'warn' : 'soft';
+    site.connHeadBadge.replaceChildren(svg(headAlert ? ICON.warn : (isWebConn ? ICON.lock : ICON.internal)));
+    if (isWebConn) {
+      const kexTier = connTls.keyExchangeTier || (state.isInsecure ? 'none' : 'unknown');
+      site.connKex.badge.dataset.tier = kexTier;
+      site.connKex.badge.replaceChildren(svg(kexTier === 'warn' ? ICON.warn : ICON.keyExchange));
+      const [kexTitle, kexDetail] = connKexCopy(connTls, state.isInsecure);
+      site.connKex.val.textContent = kexTitle;
+      site.connKex.detail.textContent = kexDetail;
+      site.connKex.detail.hidden = !kexDetail;
+
+      const idTier = connTls.identityTier || (state.isInsecure ? 'none' : 'unknown');
+      site.connId.badge.dataset.tier = idTier;
+      site.connId.badge.replaceChildren(svg(idTier === 'warn' ? ICON.warn : ICON.identity));
+      const [idTitle, idDetail] = connIdCopy(connTls, state.isInsecure);
+      site.connId.val.textContent = idTitle;
+      site.connId.detail.textContent = idDetail;
+      site.connId.detail.hidden = !idDetail;
+
+      site.connCapText.textContent = 'Main page connection';
+      site.connProto.textContent = connTls.protocol || '';
+    }
+
     const [tls, label, icon] = tlsStatus();
     site.status.dataset.tls = tls;
     site.statusIco.replaceChildren(svg(icon));
@@ -1139,7 +1489,8 @@
     site.statusHost.textContent = siteHost();
     site.status.title = `${label} · ${siteHost()}`;
 
-    resizeSite();
+    const toggled = (wasPermOpen !== site.permOpen) || (wasConnOpen !== site.connOpen);
+    resizeSite(toggled);
   }
 
   // ====================================================================
@@ -1336,7 +1687,18 @@
     root.replaceWith(wrap);
 
     const items$ = () => [...wrap.querySelectorAll('.menu-item:not(:disabled)')];
+    let kbNav = false;
+    let lastPt = null;
     wrap.addEventListener('pointermove', (e) => {
+      if (kbNav) {
+        if (!lastPt) {
+          lastPt = { x: e.clientX, y: e.clientY };
+          return;
+        }
+        if (Math.hypot(e.clientX - lastPt.x, e.clientY - lastPt.y) < 3) return;
+        kbNav = false;
+      }
+      lastPt = { x: e.clientX, y: e.clientY };
       const item = e.target.closest && e.target.closest('.menu-item');
       if (item && !item.disabled && document.activeElement !== item) item.focus({ preventScroll: true });
     });
@@ -1351,6 +1713,7 @@
       else if (e.key === 'End') next = list.length - 1;
       if (next >= 0 && list[next]) {
         e.preventDefault();
+        kbNav = true;
         list[next].focus();
       }
     });
@@ -1375,12 +1738,141 @@
   // ====================================================================
   // Start
   // ====================================================================
+  // Bookmark Popover (`kind=bookmark`, replaces stock Chromium Cmd+D bubble)
+  // ====================================================================
+  function buildBookmark() {
+    const isEdit = param.endsWith('|edit=1');
+    const targetUrl = isEdit ? param.slice(0, -7) : param;
+
+    const f = el('form', 'pop');
+    f.noValidate = true;
+    f.autocomplete = 'off';
+
+    const head = el('header', 'pop-head');
+    const bmHead = el('div', 'bm-head');
+    const favWrap = el('div', 'bm-fav-wrap');
+    const headText = el('div', 'bm-head-text');
+    const title = el('h1', 'pop-title', isEdit ? 'Edit bookmark' : 'Bookmark added');
+    const urlLabel = el('span', 'bm-url', targetUrl.replace(/^https?:\/\//, ''));
+    headText.append(title, urlLabel);
+    bmHead.append(favWrap, headText);
+    const x = button('icon-btn', 'Close', 'Close (Esc)');
+    x.append(svg(ICON.close));
+    x.addEventListener('click', close);
+    head.append(bmHead, x);
+
+    const bodyEl = el('div', 'pop-body');
+
+    const nameField = el('div', 'field');
+    const nameLab = el('label', 'field-lab', 'Name');
+    nameLab.htmlFor = 'bm-name';
+    const nameInput = el('input', 'text-input');
+    nameInput.id = 'bm-name';
+    nameInput.type = 'text';
+    nameInput.placeholder = 'Bookmark title';
+    nameField.append(nameLab, nameInput);
+
+    const folderField = el('div', 'field');
+    const folderLab = el('label', 'field-lab', 'Folder');
+    folderLab.htmlFor = 'bm-folder';
+    const folderSelect = el('select', 'bm-select');
+    folderSelect.id = 'bm-folder';
+    folderField.append(folderLab, folderSelect);
+
+    bodyEl.append(nameField, folderField);
+
+    const foot = el('footer', 'pop-foot');
+    const rm = button('btn ghost');
+    rm.textContent = 'Remove';
+    const end = el('div', 'pop-foot-end');
+    const done = el('button', 'btn solid');
+    done.type = 'submit';
+    done.textContent = 'Done';
+    end.append(done);
+    foot.append(rm, end);
+
+    f.append(head, bodyEl, foot);
+    root.replaceWith(f);
+
+    let bookmarkId = '';
+    const applyBookmarkData = (data) => {
+      if (!data) return;
+      bookmarkId = data.id || '';
+      nameInput.value = data.title || targetUrl;
+      if (data.url) urlLabel.textContent = data.url.replace(/^https?:\/\//, '');
+      favWrap.replaceChildren();
+      if (data.favicon2) {
+        const img = el('img', 'favicon');
+        img.src = data.favicon2;
+        img.alt = '';
+        img.addEventListener('error', () => favWrap.replaceChildren(monogram(data.title || targetUrl)));
+        favWrap.append(img);
+      } else {
+        favWrap.append(monogram(data.title || targetUrl));
+      }
+      folderSelect.replaceChildren();
+      const folders = Array.isArray(data.folders) && data.folders.length
+        ? data.folders
+        : [{ id: '1', title: 'Bookmarks Bar', depth: 0 }, { id: '2', title: 'Other Bookmarks', depth: 0 }];
+      for (const fl of folders) {
+        const opt = document.createElement('option');
+        opt.value = fl.id;
+        opt.textContent = `${'\u00a0\u00a0'.repeat(Math.min(4, fl.depth || 0))}${fl.title}`;
+        folderSelect.append(opt);
+      }
+      if (data.folderId) folderSelect.value = data.folderId;
+      requestAnimationFrame(() => {
+        const h = Math.min(340, Math.max(210, Math.ceil(f.scrollHeight) + 2));
+        if (hasBridge) chrome.send('ass.popover.resize', [{ width: 336, height: h }]);
+        nameInput.focus();
+        nameInput.select();
+      });
+    };
+
+    f.addEventListener('submit', (e) => {
+      e.preventDefault();
+      if (bookmarkId) {
+        send('ass.bookmark.save', {
+          id: bookmarkId,
+          title: nameInput.value.trim(),
+          folderId: folderSelect.value,
+        });
+      }
+      close();
+    });
+    rm.addEventListener('click', () => {
+      if (bookmarkId) send('ass.bookmark.remove', { id: bookmarkId });
+      close();
+    });
+
+    if (hasBridge && api) {
+      api.sendWithPromise('ass.bookmark.getState', { url: targetUrl })
+        .then(applyBookmarkData)
+        .catch(() => close());
+    } else {
+      applyBookmarkData({
+        id: '42',
+        title: '(2) Home / X',
+        url: targetUrl || 'https://x.com/home',
+        folderId: '2',
+        folders: [
+          { id: '1', title: 'Bookmarks Bar', depth: 0 },
+          { id: '2', title: 'Other Bookmarks', depth: 0 },
+        ],
+      });
+    }
+  }
+
+  // ====================================================================
   let built = false;
 
-  // A menu needs no state to draw: it is built at once, before any push.
+  // A menu or bookmark popover needs no chrome state push to draw.
   if (kind === 'menu') {
     built = true;
     buildMenu();
+  } else if (kind === 'bookmark') {
+    built = true;
+    buildBookmark();
   }
 
   function receive(raw) {
@@ -1415,6 +1907,94 @@
         t(3, 'work', 'Quarterly plan', 'docs.example', 88),
         t(4, 'research', 'Weekend reading list', 'reader.example', 0, { isDiscarded: true }),
       ];
+    const insecureMode = query.get('insecure') || '';
+    const pqMode = query.get('pq') || '';
+    const isHttp = insecureMode === '1';
+    const isInsecure = !empty && Boolean(insecureMode);
+    let sampleTls = {};
+    if (!empty) {
+      if (isHttp) {
+        sampleTls = {
+          scheme: 'http',
+          state: 'insecure',
+          summary: 'Not secure',
+          reason: 'Unencrypted HTTP',
+          protocol: 'HTTP',
+          cipher: '',
+          keyExchange: 'None (unencrypted HTTP)',
+          keyExchangeTier: 'none',
+          identity: 'Unverified',
+          identityTier: 'none',
+        };
+      } else if (insecureMode === 'cert') {
+        sampleTls = {
+          scheme: 'https',
+          state: 'insecure',
+          summary: 'Not secure',
+          reason: 'Certificate error',
+          protocol: 'TLS 1.3',
+          cipher: 'AES-128-GCM',
+          keyExchange: 'Post-Quantum Hybrid (X25519MLKEM768)',
+          keyExchangeGroupName: 'X25519MLKEM768',
+          keyExchangeTier: 'pq-hybrid',
+          identity: 'Certificate error (ECDSA P-256)',
+          identityTier: 'warn',
+        };
+      } else if (insecureMode === 'mixed') {
+        sampleTls = {
+          scheme: 'https',
+          state: 'insecure',
+          summary: 'Not secure',
+          reason: 'Mixed content',
+          protocol: 'TLS 1.3',
+          cipher: 'AES-128-GCM',
+          keyExchange: 'Post-Quantum Hybrid (X25519MLKEM768)',
+          keyExchangeGroupName: 'X25519MLKEM768',
+          keyExchangeTier: 'pq-hybrid',
+          identity: 'Classical (ECDSA P-256)',
+          identityTier: 'classical',
+        };
+      } else if (pqMode === 'mlkem1024') {
+        sampleTls = {
+          scheme: 'https',
+          state: 'secure',
+          summary: 'Secure',
+          protocol: 'TLS 1.3',
+          cipher: 'AES-256-GCM',
+          keyExchange: 'Post-Quantum (ML-KEM-1024)',
+          keyExchangeGroupName: 'MLKEM1024',
+          keyExchangeTier: 'pq',
+          identity: 'Classical (ECDSA P-384)',
+          identityTier: 'classical',
+        };
+      } else if (pqMode === 'classical') {
+        sampleTls = {
+          scheme: 'https',
+          state: 'secure',
+          summary: 'Secure',
+          protocol: 'TLS 1.3',
+          cipher: 'AES-128-GCM',
+          keyExchange: 'Classical (X25519)',
+          keyExchangeGroupName: 'X25519',
+          keyExchangeTier: 'classical',
+          identity: 'Classical (RSA-PSS)',
+          identityTier: 'classical',
+        };
+      } else {
+        sampleTls = {
+          scheme: 'https',
+          state: 'secure',
+          summary: 'Secure',
+          protocol: pqMode === 'quic' ? 'QUIC (TLS 1.3)' : 'TLS 1.3',
+          cipher: 'AES-128-GCM',
+          keyExchange: 'Post-Quantum Hybrid (X25519MLKEM768)',
+          keyExchangeGroupName: 'X25519MLKEM768',
+          keyExchangeTier: 'pq-hybrid',
+          identity: 'Classical (ECDSA P-256)',
+          identityTier: 'classical',
+        };
+      }
+    }
     return {
       activeSpaceId: 'personal',
       spaces: [
@@ -1428,8 +2008,9 @@
       shieldLevel: 'standard',
       shieldBlockedCount: empty ? 0 : (Number.parseInt(query.get('blocked') || '4', 10) || 0),
       addressDisplay: empty ? '' : 'source.chromium.org/chromium',
-      addressEdit: empty ? '' : `${query.get('insecure') === '1' ? 'http' : 'https'}://source.chromium.org/chromium/chromium/src`,
-      isInsecure: query.get('insecure') === '1',
+      addressEdit: empty ? '' : `${isHttp ? 'http' : 'https'}://source.chromium.org/chromium/chromium/src`,
+      isInsecure,
+      tls: sampleTls,
       activeAssHost: '',
       // `?ext=0` previews the empty state. The loopback page cannot load
       // `chrome://extension-icon`, so these show their initials.

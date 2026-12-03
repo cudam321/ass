@@ -44,9 +44,15 @@ kbd {
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
-    transition-duration: 0ms !important;
     animation: none !important;
+    transition-property: opacity, color, background-color, border-color !important;
+    transition-duration: var(--dur-fast) !important;
+    scroll-behavior: auto !important;
   }
+  .sh-seg button:active,
+  .sh-btn:active,
+  .icon-btn:active,
+  .hi-open:active { scale: 1 !important; }
 }
 /* ---- End shared base ---- */
 
@@ -62,6 +68,7 @@ kbd {
   gap: 2px;
 }
 .sh-seg button {
+  position: relative;
   height: 25px;
   padding: 0 10px;
   border-radius: max(calc(var(--radius) - 5px), 4px);
@@ -74,6 +81,7 @@ kbd {
     color var(--dur-fast) ease-out,
     scale var(--dur-fast) var(--ease-out);
 }
+.sh-seg button::after { content: ""; position: absolute; inset: -7px 0; }
 .sh-seg button:hover { color: var(--ink); }
 .sh-seg button:active { scale: 0.96; }
 .sh-seg button[aria-pressed="true"] {
@@ -84,6 +92,7 @@ kbd {
 }
 
 .sh-btn {
+  position: relative;
   height: 28px;
   padding: 0 11px;
   flex: none;
@@ -103,6 +112,7 @@ kbd {
     background-color var(--dur-fast) ease-out,
     scale var(--dur-fast) var(--ease-out);
 }
+.sh-btn::after { content: ""; position: absolute; inset: -6px 0; }
 .sh-btn svg { width: 13px; height: 13px; }
 .sh-btn:hover { background: var(--hover); }
 .sh-btn:active { scale: 0.96; }
@@ -259,35 +269,53 @@ body {
 }
 .hi-filter svg {
   position: absolute;
-  left: 8px;
+  inset-inline-start: 8px;
   width: 13px;
   height: 13px;
   color: var(--muted);
   pointer-events: none;
 }
-.hi-filter .sh-input { width: 220px; padding-left: 27px; }
+.hi-filter .sh-input { width: 220px; padding-inline-start: 27px; }
 .hi-filter .sh-input::-webkit-search-cancel-button { display: none; }
 
-/* Clear history: inline confirmation strip under the header */
+/* Clear history: interruptible inline confirmation strip under the header */
 .hi-confirm {
   flex: none;
+  display: grid;
+  grid-template-rows: 0fr;
+  padding: 0 18px;
+  border-bottom: 1px solid transparent;
+  background: var(--chrome);
+  opacity: 0;
+  transition:
+    grid-template-rows var(--dur-med) var(--ease-out),
+    padding-block var(--dur-med) var(--ease-out),
+    opacity var(--dur-med) var(--ease-out),
+    border-color var(--dur-fast) ease-out;
+}
+.hi-confirm[data-open="true"] {
+  grid-template-rows: 1fr;
+  padding: 10px 18px;
+  border-bottom-color: var(--line);
+  opacity: 1;
+}
+.hi-confirm-inner {
+  min-height: 0;
+  overflow: hidden;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 10px 12px;
-  padding: 10px 18px;
-  border-bottom: 1px solid var(--line);
-  background: var(--chrome);
-  animation: hi-drop var(--dur-med) var(--ease-out);
+  transform: translate3d(0, -4px, 0);
+  transition: transform var(--dur-med) var(--ease-out);
+}
+.hi-confirm[data-open="true"] .hi-confirm-inner {
+  transform: translate3d(0, 0, 0);
 }
 .hi-confirm-q { font-size: 12.5px; font-weight: 600; letter-spacing: -0.01em; white-space: nowrap; }
 .hi-confirm-note { white-space: nowrap; }
-.hi-confirm-actions { margin-left: auto; display: inline-flex; align-items: center; gap: 8px; }
+.hi-confirm-actions { margin-inline-start: auto; display: inline-flex; align-items: center; gap: 8px; }
 .hi-confirm[aria-busy="true"] .sh-seg { opacity: 0.45; pointer-events: none; }
-@keyframes hi-drop {
-  from { opacity: 0; transform: translateY(-4px); }
-  to { opacity: 1; transform: none; }
-}
 
 /* Toolbar */
 .hi-toolbar {
@@ -300,7 +328,7 @@ body {
   border-bottom: 1px solid var(--line);
   background: var(--chrome);
 }
-.hi-seg-n { margin-left: 3px; color: var(--muted); font-weight: 500; }
+.hi-seg-n { margin-inline-start: 3px; color: var(--muted); font-weight: 500; }
 .hi-hint { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
 .hi-hint kbd {
   min-width: 18px;
@@ -321,6 +349,30 @@ body {
   padding: 0 12px 20px;
   display: flex;
   flex-direction: column;
+}
+.hi-scroll[data-can-scroll-bottom="true"] {
+  -webkit-mask-image:
+    linear-gradient(
+      to bottom,
+      var(--ink) 0,
+      var(--ink) calc(100% - 36px),
+      color-mix(in srgb, var(--ink) 78%, transparent) calc(100% - 22px),
+      color-mix(in srgb, var(--ink) 32%, transparent) calc(100% - 10px),
+      transparent 100%
+    ),
+    linear-gradient(to left, var(--ink) 10px, transparent 10px);
+  -webkit-mask-composite: source-over;
+  mask-image:
+    linear-gradient(
+      to bottom,
+      var(--ink) 0,
+      var(--ink) calc(100% - 36px),
+      color-mix(in srgb, var(--ink) 78%, transparent) calc(100% - 22px),
+      color-mix(in srgb, var(--ink) 32%, transparent) calc(100% - 10px),
+      transparent 100%
+    ),
+    linear-gradient(to left, var(--ink) 10px, transparent 10px);
+  mask-composite: add;
 }
 .hi-list:empty { display: none; }
 .hi-group + .hi-group { margin-top: 6px; }
@@ -343,7 +395,7 @@ body {
 .hi-row {
   position: relative;
   min-width: 0;
-  border-radius: max(calc(var(--radius) - 3px), 5px);
+  border-radius: var(--radius);
   display: flex;
   align-items: center;
   transition: background-color var(--dur-fast) ease-out, opacity var(--dur-fast) ease-out;
@@ -355,20 +407,22 @@ body {
 .hi-open {
   flex: 1;
   min-width: 0;
-  height: 44px;
-  padding: 0 8px;
+  min-height: 44px;
+  padding: 6px 8px;
   border-radius: inherit;
   display: grid;
   grid-template-columns: 28px minmax(0, 1fr) auto;
   align-items: center;
   gap: 12px;
-  text-align: left;
+  text-align: start;
+  transition: scale var(--dur-fast) var(--ease-out);
 }
+.hi-open:active { scale: 0.97; }
 .hi-open:focus-visible { outline-offset: -2px; }
 .hi-mono {
   width: 28px;
   height: 28px;
-  border-radius: max(calc(var(--radius) - 4px), 6px);
+  border-radius: max(calc(var(--radius) - 6px), 4px);
   background: var(--chrome);
   box-shadow: inset 0 0 0 1px var(--line);
   display: inline-grid;
@@ -400,12 +454,13 @@ body {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.hi-name { font-size: 13px; font-weight: 550; letter-spacing: -0.01em; color: var(--ink); }
+.hi-name { font-size: 13px; font-weight: 550; letter-spacing: -0.01em; line-height: 1.35; color: var(--ink); }
 .hi-sub { font-size: 11.5px; color: var(--muted); }
 .hi-time { font-size: 11.5px; color: var(--muted); white-space: nowrap; }
 
 .hi-del {
-  margin: 0 8px 0 2px;
+  margin-block: 0;
+  margin-inline: 2px 8px;
   opacity: 0.35;
   transition:
     opacity var(--dur-fast) ease-out,
@@ -417,14 +472,14 @@ body {
 .hi-row:focus-within .hi-del { opacity: 1; }
 .hi-del svg { width: 13px; height: 13px; }
 
-.hi-more { padding: 18px 0 4px; text-align: center; }
+.hi-more { padding: 18px 0 4px; text-align: center; overflow-wrap: anywhere; }
 
 /* Empty state */
 .hi-empty {
   margin: auto;
   width: min(420px, 100%);
   padding: 8px 28px 28px;
-  border-radius: var(--radius);
+  border-radius: calc(var(--radius) + 2px);
   background: var(--chrome);
   box-shadow: inset 0 0 0 1px var(--line);
   display: flex;
@@ -456,15 +511,39 @@ body {
   place-items: center;
   color: var(--ink);
 }
-.hi-empty-tile svg { width: 26px; height: 26px; stroke-width: 1.25; }
-.hi-empty h2 { font-size: 15px; font-weight: 650; letter-spacing: -0.02em; }
-.hi-empty p { max-width: 36ch; font-size: 12.5px; }
+.hi-empty-tile svg { width: 26px; height: 26px; }
+.hi-empty h2 { font-size: 15px; font-weight: 650; letter-spacing: var(--tracking-tight); overflow-wrap: anywhere; }
+.hi-empty p { max-width: 36ch; font-size: 12.5px; overflow-wrap: anywhere; }
 
 @media (max-width: 760px) {
   .hi-hint, .hi-confirm-note { display: none; }
   .hi-filter .sh-input { width: 150px; }
 }
-@media (max-width: 600px) {
+@media (max-width: 620px) {
+  .sh-frame {
+    width: calc(100vw - 16px);
+    height: calc(100vh - 16px);
+  }
+  .sh-bar {
+    position: relative;
+    height: auto;
+    min-height: 52px;
+    padding: 10px 14px;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .hi-bar-id { padding-inline-end: 38px; }
+  .sh-bar-actions { width: 100%; flex-wrap: wrap; }
+  #close {
+    position: absolute;
+    top: 10px;
+    inset-inline-end: 12px;
+  }
+  .hi-filter { flex: 1 1 130px; }
+  .hi-filter .sh-input { width: 100%; }
+  .hi-confirm[data-open="true"] { padding: 10px 14px; }
+  .hi-toolbar { padding: 8px 14px; flex-wrap: wrap; }
+  .hi-scroll { padding: 0 8px 16px; }
   .hi-count { display: none; }
 }
 

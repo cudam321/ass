@@ -11,13 +11,16 @@
 #include <cmath>
 #include <cstdlib>
 #include <limits>
+#include <optional>
 #include <set>
+#include <unordered_map>
 #include <vector>
 
 #include "base/base64.h"
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
 #include "base/files/scoped_file.h"
+#include "base/functional/callback.h"
 #include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
 #include "base/no_destructor.h"
@@ -31,11 +34,16 @@
 #include "base/time/time.h"
 #include "chrome/browser/ass_agent/ass_agent_service.h"
 #include "chrome/browser/ass_agent/ass_perf_ffi.h"
+#include "chrome/browser/ass_webui/ass_pq_throttle.h"
 #include "chrome/browser/ass_webui/ass_shield_throttle.h"
 #include "chrome/browser/ass_webui/ass_spaces_store.h"
+#include "chrome/browser/ass_webui/ass_pq_updater.h"
+#include "chrome/browser/ass_webui/ass_sync_service.h"
 #include "chrome/browser/ass_webui/ass_webui_controller.h"
 #include "chrome/browser/bookmarks/bookmark_model_factory.h"
+#include "chrome/browser/browser_process.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/common/pref_names.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/profile_browser_collection.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
@@ -52,6 +60,7 @@
 #include "ui/gfx/image/image.h"
 #include "ui/gfx/image/image_skia.h"
 #include "ui/gfx/image/image_skia_rep.h"
+#include "ui/native_theme/native_theme.h"
 #include "url/gurl.h"
 
 namespace ass_webui {
@@ -76,8 +85,9 @@ bool IsUnsafeDisplayCodePoint(base_icu::UChar32 cp) {
   if (cp == 0x061C || cp == 0xFEFF) {
     return true;
   }
-  if ((cp >= 0x200B && cp <= 0x200F) || (cp >= 0x2028 && cp <= 0x202E) ||
-      (cp >= 0x2060 && cp <= 0x206F) || (cp >= 0xE0000 && cp <= 0xE007F)) {
+  if ((cp >= 0x200B && cp <= 0x200F && cp != 0x200D) ||
+      (cp >= 0x2028 && cp <= 0x202E) || (cp >= 0x2060 && cp <= 0x206F) ||
+      (cp >= 0xE0000 && cp <= 0xE007F)) {
     return true;
   }
   return false;
@@ -88,9 +98,9 @@ std::optional<base::DictValue> ParseAuditLine(std::string_view line) {
   if (!val || !val->is_dict()) {
     return std::nullopt;
   }
-  const base::DictValue& raw = val->GetDict();
+  const base::DictValue &raw = val->GetDict();
   base::DictValue clean;
-  if (const std::string* t = raw.FindString("time")) {
+  if (const std::string *t = raw.FindString("time")) {
     clean.Set("time", *t);
   } else if (std::optional<double> ts_ms = raw.FindDouble("ts_ms")) {
     std::string iso = FormatTimestampMsIso8601(*ts_ms);
@@ -98,29 +108,29 @@ std::optional<base::DictValue> ParseAuditLine(std::string_view line) {
       clean.Set("time", std::move(iso));
     }
   }
-  if (const std::string* agent_id = raw.FindString("agent_id")) {
+  if (const std::string *agent_id = raw.FindString("agent_id")) {
     clean.Set("agent_id", *agent_id);
   }
-  if (const std::string* tool = raw.FindString("tool")) {
+  if (const std::string *tool = raw.FindString("tool")) {
     clean.Set("tool", *tool);
   }
-  if (const std::string* tab_str = raw.FindString("tab")) {
+  if (const std::string *tab_str = raw.FindString("tab")) {
     clean.Set("tab", *tab_str);
   } else if (std::optional<int> tab = raw.FindInt("tab")) {
     clean.Set("tab", base::NumberToString(*tab));
   } else if (std::optional<int> tab_id = raw.FindInt("tab_id")) {
     clean.Set("tab", base::NumberToString(*tab_id));
-  } else if (const std::string* tab_id_str = raw.FindString("tab_id")) {
+  } else if (const std::string *tab_id_str = raw.FindString("tab_id")) {
     clean.Set("tab", *tab_id_str);
   }
-  if (const std::string* addr = raw.FindString("address")) {
+  if (const std::string *addr = raw.FindString("address")) {
     clean.Set("address", *addr);
-  } else if (const std::string* url = raw.FindString("url")) {
+  } else if (const std::string *url = raw.FindString("url")) {
     clean.Set("address", *url);
   }
-  if (const std::string* err = raw.FindString("error")) {
+  if (const std::string *err = raw.FindString("error")) {
     clean.Set("outcome", *err);
-  } else if (const std::string* out = raw.FindString("outcome")) {
+  } else if (const std::string *out = raw.FindString("outcome")) {
     clean.Set("outcome", *out);
   } else {
     clean.Set("outcome", "ok");
@@ -128,33 +138,34 @@ std::optional<base::DictValue> ParseAuditLine(std::string_view line) {
   return clean;
 }
 
-}  // namespace
+} // namespace
 
-const void* const kChromeBindingUserDataKey = &kChromeBindingUserDataKey;
+const void *const kChromeBindingUserDataKey = &kChromeBindingUserDataKey;
 
-ChromeBindingUserData::ChromeBindingUserData(BrowserWindowInterface* b)
+ChromeBindingUserData::ChromeBindingUserData(BrowserWindowInterface *b)
     : browser(b) {}
 ChromeBindingUserData::~ChromeBindingUserData() = default;
 
-std::unordered_map<BrowserWindowInterface*, OpenModalCallback>&
+std::unordered_map<BrowserWindowInterface *, OpenModalCallback> &
 ModalCallbacks() {
   static base::NoDestructor<
-      std::unordered_map<BrowserWindowInterface*, OpenModalCallback>>
+      std::unordered_map<BrowserWindowInterface *, OpenModalCallback>>
       callbacks;
   return *callbacks;
 }
 
-std::unordered_map<BrowserWindowInterface*, OpenPopoverCallback>&
+std::unordered_map<BrowserWindowInterface *, OpenPopoverCallback> &
 PopoverCallbacks() {
   static base::NoDestructor<
-      std::unordered_map<BrowserWindowInterface*, OpenPopoverCallback>>
+      std::unordered_map<BrowserWindowInterface *, OpenPopoverCallback>>
       callbacks;
   return *callbacks;
 }
 
-std::unordered_map<BrowserWindowInterface*, OpenPeekCallback>& PeekCallbacks() {
+std::unordered_map<BrowserWindowInterface *, OpenPeekCallback> &
+PeekCallbacks() {
   static base::NoDestructor<
-      std::unordered_map<BrowserWindowInterface*, OpenPeekCallback>>
+      std::unordered_map<BrowserWindowInterface *, OpenPeekCallback>>
       callbacks;
   return *callbacks;
 }
@@ -179,6 +190,10 @@ bool IsSupportedShieldLevel(std::string_view s) {
   return s == "standard" || s == "strict" || s == "off";
 }
 
+bool IsSupportedSecureDnsMode(std::string_view m) {
+  return m == "automatic" || m == "secure" || m == "off";
+}
+
 bool IsSupportedSleepPolicy(std::string_view p) {
   return p == "aggressive" || p == "balanced" || p == "conservative";
 }
@@ -200,10 +215,13 @@ bool IsSupportedImportSource(std::string_view s) {
 
 bool IsSupportedArtStyle(std::string_view s) {
   return s == "mark" || s == "topo" || s == "orbital" || s == "waves" ||
-         s == "grid" || s == "constellation" || s == "dunes" ||
-         s == "helix" || s == "moire" || s == "prism" || s == "radar" ||
-         s == "ripple" || s == "horizon" || s == "lissajous" ||
-         s == "spiral" || s == "none";
+         s == "grid" || s == "constellation" || s == "dunes" || s == "helix" ||
+         s == "moire" || s == "prism" || s == "radar" || s == "ripple" ||
+         s == "horizon" || s == "lissajous" || s == "spiral" || s == "none" ||
+         s == "aurora" || s == "caustics" || s == "eclipse" ||
+         s == "pendulum" || s == "vortex" || s == "flock" ||
+         s == "quasicrystal" || s == "rings" || s == "turing" || s == "rain" ||
+         s == "custom-image" || s == "custom-photo";
 }
 
 bool IsSupportedArtMotion(std::string_view s) {
@@ -214,7 +232,7 @@ bool IsSupportedSidebarSide(std::string_view s) {
   return s == "left" || s == "right";
 }
 
-bool ValidateSyncServerUrl(std::string_view raw, std::string* canonical_out) {
+bool ValidateSyncServerUrl(std::string_view raw, std::string *canonical_out) {
   for (char c : raw) {
     const unsigned char uc = static_cast<unsigned char>(c);
     if (uc < 0x20 || uc == 0x7f) {
@@ -243,14 +261,20 @@ std::string_view StripQueryAndFragment(std::string_view path) {
   return cut == std::string_view::npos ? path : path.substr(0, cut);
 }
 
-std::string SanitizeChromeText(std::string_view raw, size_t max_bytes) {
+std::string SanitizeChromeText(std::string_view raw, size_t max_chars) {
   std::string out;
-  out.reserve(std::min(raw.size(), max_bytes));
+  out.reserve(std::min<size_t>(raw.size(), max_chars * 4));
+  const size_t max_bytes = max_chars * 4;
+  size_t char_count = 0;
+  base_icu::UChar32 last_cp = 0;
   for (size_t i = 0; i < raw.size(); ++i) {
     base_icu::UChar32 cp = 0;
     if (!base::ReadUnicodeCharacter(raw, &i, &cp) ||
         !base::IsValidCharacter(cp) || IsUnsafeDisplayCodePoint(cp)) {
       continue;
+    }
+    if (char_count >= max_chars) {
+      break;
     }
     std::string encoded;
     base::WriteUnicodeCharacter(cp, &encoded);
@@ -258,8 +282,26 @@ std::string SanitizeChromeText(std::string_view raw, size_t max_bytes) {
       break;
     }
     out.append(encoded);
+    ++char_count;
+    last_cp = cp;
+  }
+  while (last_cp == 0x200D && out.size() >= 3 &&
+         out.ends_with("\xe2\x80\x8d")) {
+    out.resize(out.size() - 3);
+    last_cp = 0;
   }
   return out;
+}
+
+std::string SanitizeSpaceLabel(std::string_view raw, size_t max_chars) {
+  std::u16string utf16;
+  std::u16string trimmed;
+  if (base::UTF8ToUTF16(raw.data(), raw.size(), &utf16)) {
+    base::TrimWhitespace(utf16, base::TRIM_ALL, &trimmed);
+    return SanitizeChromeText(base::UTF16ToUTF8(trimmed), max_chars);
+  }
+  return SanitizeChromeText(base::TrimWhitespaceASCII(raw, base::TRIM_ALL),
+                            max_chars);
 }
 
 std::string FormatTimestampMsIso8601(double ts_ms) {
@@ -278,7 +320,7 @@ std::string FormatTimestampMsIso8601(double ts_ms) {
                             ex.second, ex.millisecond);
 }
 
-bool IsAssBlankStartUrl(const GURL& url) {
+bool IsAssBlankStartUrl(const GURL &url) {
   if (!url.is_valid()) {
     return false;
   }
@@ -288,7 +330,7 @@ bool IsAssBlankStartUrl(const GURL& url) {
   return url.SchemeIs(kAssScheme) && url.host() == kStartHost;
 }
 
-bool IsLockedAssUiUrl(const GURL& url) {
+bool IsLockedAssUiUrl(const GURL &url) {
   if (!url.is_valid()) {
     return false;
   }
@@ -301,7 +343,7 @@ bool IsLockedAssUiUrl(const GURL& url) {
   return false;
 }
 
-GURL ResolveNavigationUrl(std::string_view raw, Profile* profile) {
+GURL ResolveNavigationUrl(std::string_view raw, Profile *profile) {
   std::string trimmed(base::TrimWhitespaceASCII(raw, base::TRIM_ALL));
   if (trimmed.empty()) {
     return GURL();
@@ -309,14 +351,15 @@ GURL ResolveNavigationUrl(std::string_view raw, Profile* profile) {
   if (trimmed.starts_with("/") || trimmed.starts_with("~/")) {
     std::string path = trimmed;
     if (path.starts_with("~/")) {
-      if (const char* home = std::getenv("HOME"); home && *home) {
+      if (const char *home = std::getenv("HOME"); home && *home) {
         path = std::string(home) + path.substr(1);
       }
     }
     return net::FilePathToFileURL(base::FilePath(path));
   }
   if (trimmed.find("://") != std::string::npos ||
-      base::StartsWith(trimmed, "about:", base::CompareCase::INSENSITIVE_ASCII)) {
+      base::StartsWith(trimmed,
+                       "about:", base::CompareCase::INSENSITIVE_ASCII)) {
     return GURL(trimmed);
   }
   if (std::optional<std::string> bang_url = ResolveBangWithRust(trimmed)) {
@@ -356,11 +399,11 @@ GURL ResolveNavigationUrl(std::string_view raw, Profile* profile) {
   return GURL("https://www.google.com/search?q=" + q);
 }
 
-std::string CleanTrackingUrl(const GURL& url) {
+std::string CleanTrackingUrl(const GURL &url) {
   if (!url.is_valid() || !url.has_query() || !url.SchemeIsHTTPOrHTTPS()) {
     return url.spec();
   }
-  const std::string& spec = url.spec();
+  const std::string &spec = url.spec();
   ass_perf::ScopedRustBytes cleaned;
   if (!ass_perf_clean_url(spec.data(), spec.size(), cleaned.out_ptr(),
                           cleaned.out_len()) ||
@@ -383,11 +426,10 @@ std::optional<std::string> ResolveBangWithRust(std::string_view query) {
   return std::string(url_bytes.as_string_view());
 }
 
-std::vector<AssRankedSearchItem> RankSearchCandidatesWithRust(
-    std::string_view query,
-    const std::vector<AssSearchCandidate>& candidates,
-    std::string_view active_space,
-    size_t limit) {
+std::vector<AssRankedSearchItem>
+RankSearchCandidatesWithRust(std::string_view query,
+                             const std::vector<AssSearchCandidate> &candidates,
+                             std::string_view active_space, size_t limit) {
   std::vector<AssRankedSearchItem> out;
   if (candidates.empty() || limit == 0) {
     return out;
@@ -399,7 +441,7 @@ std::vector<AssRankedSearchItem> RankSearchCandidatesWithRust(
   id_to_idx.reserve(candidates.size());
 
   for (size_t i = 0; i < candidates.size(); ++i) {
-    const auto& c = candidates[i];
+    const auto &c = candidates[i];
     if (c.id.empty()) {
       continue;
     }
@@ -449,15 +491,15 @@ std::vector<AssRankedSearchItem> RankSearchCandidatesWithRust(
 
   std::optional<base::Value> parsed = base::JSONReader::Read(
       ranked_json.as_string_view(), base::JSON_PARSE_RFC);
-  const base::ListValue* ranked_list = parsed ? parsed->GetIfList() : nullptr;
+  const base::ListValue *ranked_list = parsed ? parsed->GetIfList() : nullptr;
   if (!ranked_list) {
     return out;
   }
 
   out.reserve(ranked_list->size());
-  for (const base::Value& entry : *ranked_list) {
-    const base::DictValue* dict = entry.GetIfDict();
-    const std::string* id = dict ? dict->FindString("id") : nullptr;
+  for (const base::Value &entry : *ranked_list) {
+    const base::DictValue *dict = entry.GetIfDict();
+    const std::string *id = dict ? dict->FindString("id") : nullptr;
     if (!id) {
       continue;
     }
@@ -468,9 +510,9 @@ std::vector<AssRankedSearchItem> RankSearchCandidatesWithRust(
     AssRankedSearchItem item;
     item.candidate = candidates[it->second];
     item.score = dict->FindDouble("score").value_or(0.0);
-    if (const base::ListValue* ranges = dict->FindList("match_ranges")) {
-      for (const base::Value& r : *ranges) {
-        const base::ListValue* pair = r.GetIfList();
+    if (const base::ListValue *ranges = dict->FindList("match_ranges")) {
+      for (const base::Value &r : *ranges) {
+        const base::ListValue *pair = r.GetIfList();
         if (pair && pair->size() == 2 && (*pair)[0].is_int() &&
             (*pair)[1].is_int()) {
           item.match_ranges.emplace_back((*pair)[0].GetInt(),
@@ -484,29 +526,27 @@ std::vector<AssRankedSearchItem> RankSearchCandidatesWithRust(
 }
 
 void GatherSearchCandidatesFromBrowser(
-    BrowserWindowInterface* browser,
-    Profile* profile,
-    bool include_all_spaces,
+    BrowserWindowInterface *browser, Profile *profile, bool include_all_spaces,
     std::string_view active_space,
-    std::vector<AssSearchCandidate>* out_candidates) {
+    std::vector<AssSearchCandidate> *out_candidates) {
   if (!out_candidates) {
     return;
   }
-  const PrefService* prefs = profile ? profile->GetPrefs() : nullptr;
+  const PrefService *prefs = profile ? profile->GetPrefs() : nullptr;
   const bool is_private = profile && profile->IsOffTheRecord();
   const base::Time now = base::Time::Now();
 
   std::set<std::string> awake_pin_ids;
   if (browser && browser->GetTabStripModel()) {
-    TabStripModel* model = browser->GetTabStripModel();
+    TabStripModel *model = browser->GetTabStripModel();
     const int active_index = model->active_index();
     for (int i = 0; i < model->count(); ++i) {
-      content::WebContents* wc = model->GetWebContentsAt(i);
+      content::WebContents *wc = model->GetWebContentsAt(i);
       if (!wc) {
         continue;
       }
       const bool is_pinned = model->IsTabPinned(i);
-      const GURL& u = wc->GetVisibleURL();
+      const GURL &u = wc->GetVisibleURL();
       if (!is_pinned && IsAssBlankStartUrl(u)) {
         continue;
       }
@@ -541,15 +581,15 @@ void GatherSearchCandidatesFromBrowser(
   }
 
   if (!is_private && prefs) {
-    for (const base::Value& entry : LoadPinnedItems(prefs)) {
-      const base::DictValue* d = entry.GetIfDict();
-      const std::string* pin_id = d ? d->FindString("id") : nullptr;
-      const std::string* raw_url = d ? d->FindString("url") : nullptr;
+    for (const base::Value &entry : LoadPinnedItems(prefs)) {
+      const base::DictValue *d = entry.GetIfDict();
+      const std::string *pin_id = d ? d->FindString("id") : nullptr;
+      const std::string *raw_url = d ? d->FindString("url") : nullptr;
       if (!pin_id || pin_id->empty() || !raw_url ||
           awake_pin_ids.contains(*pin_id)) {
         continue;
       }
-      const std::string* raw_space = d->FindString("spaceId");
+      const std::string *raw_space = d->FindString("spaceId");
       const std::string pin_space =
           NormalizeSpaceId(raw_space ? *raw_space : "personal");
       if (!include_all_spaces && pin_space != active_space) {
@@ -559,7 +599,7 @@ void GatherSearchCandidatesFromBrowser(
       if (!parsed.is_valid()) {
         continue;
       }
-      const std::string* raw_title = d->FindString("title");
+      const std::string *raw_title = d->FindString("title");
       AssSearchCandidate c;
       c.id = "pin:" + *pin_id;
       c.kind = "dormant_pin";
@@ -575,15 +615,15 @@ void GatherSearchCandidatesFromBrowser(
   }
 
   if (profile) {
-    if (bookmarks::BookmarkModel* bm =
+    if (bookmarks::BookmarkModel *bm =
             BookmarkModelFactory::GetForBrowserContext(profile);
         bm && bm->loaded()) {
       constexpr size_t kMaxBookmarkScan = 2500;
-      std::vector<const bookmarks::BookmarkNode*> stack;
+      std::vector<const bookmarks::BookmarkNode *> stack;
       stack.push_back(bm->root_node());
       size_t bm_idx = 0;
       while (!stack.empty() && bm_idx < kMaxBookmarkScan) {
-        const bookmarks::BookmarkNode* node = stack.back();
+        const bookmarks::BookmarkNode *node = stack.back();
         stack.pop_back();
         if (!node) {
           continue;
@@ -598,8 +638,8 @@ void GatherSearchCandidatesFromBrowser(
           c.url = node->url().spec();
           c.host = std::string(node->url().host());
           if (!node->date_added().is_null() && now >= node->date_added()) {
-            c.age_secs = static_cast<uint64_t>(
-                (now - node->date_added()).InSeconds());
+            c.age_secs =
+                static_cast<uint64_t>((now - node->date_added()).InSeconds());
           }
           out_candidates->push_back(std::move(c));
           continue;
@@ -612,18 +652,16 @@ void GatherSearchCandidatesFromBrowser(
   }
 }
 
-base::DictValue BuildRankedQueryPayload(
-    std::string_view query,
-    std::string_view active_space,
-    std::vector<AssSearchCandidate> candidates,
-    const history::QueryResults* history_results,
-    size_t max_bookmarks,
-    size_t max_history,
-    size_t max_tabs) {
+base::DictValue
+BuildRankedQueryPayload(std::string_view query, std::string_view active_space,
+                        std::vector<AssSearchCandidate> candidates,
+                        const history::QueryResults *history_results,
+                        size_t max_bookmarks, size_t max_history,
+                        size_t max_tabs) {
   const base::Time now = base::Time::Now();
   if (history_results) {
     size_t hist_idx = 0;
-    for (const auto& row : *history_results) {
+    for (const auto &row : *history_results) {
       if (!row.url().is_valid() || row.url().SchemeIs("chrome") ||
           row.url().SchemeIs(kAssScheme)) {
         continue;
@@ -659,9 +697,9 @@ base::DictValue BuildRankedQueryPayload(
   base::ListValue unified_list;
   std::set<std::string> seen_urls;
 
-  auto to_range_list = [](const std::vector<std::pair<int, int>>& ranges) {
+  auto to_range_list = [](const std::vector<std::pair<int, int>> &ranges) {
     base::ListValue list;
-    for (const auto& [a, b] : ranges) {
+    for (const auto &[a, b] : ranges) {
       base::ListValue pair;
       pair.Append(a);
       pair.Append(b);
@@ -670,8 +708,8 @@ base::DictValue BuildRankedQueryPayload(
     return list;
   };
 
-  for (const auto& item : ranked) {
-    const auto& c = item.candidate;
+  for (const auto &item : ranked) {
+    const auto &c = item.candidate;
     base::DictValue unified;
     unified.Set("id", c.id);
     unified.Set("kind", c.kind);
@@ -745,11 +783,14 @@ base::DictValue BuildRankedQueryPayload(
   return out;
 }
 
-std::string EncodeFaviconDataUrl(content::WebContents* wc) {
+std::string EncodeFaviconDataUrl(content::WebContents *wc, bool *out_hi_res) {
+  if (out_hi_res) {
+    *out_hi_res = false;
+  }
   if (!wc) {
     return std::string();
   }
-  auto* driver = favicon::ContentFaviconDriver::FromWebContents(wc);
+  auto *driver = favicon::ContentFaviconDriver::FromWebContents(wc);
   if (!driver || !driver->FaviconIsValid()) {
     return std::string();
   }
@@ -758,13 +799,22 @@ std::string EncodeFaviconDataUrl(content::WebContents* wc) {
     return std::string();
   }
 
-  // Pick the highest-resolution representation (typically 2x / 32px+ on
-  // Retina displays) instead of img.AsBitmap() which forces 1x (16x16).
+  // Realize the 2x representation explicitly (ImageSkia lazily generates 2x
+  // reps only when requested) and pick the sharpest representation up to 128px.
   SkBitmap best_bmp;
   int best_width = 0;
   const gfx::ImageSkia skia = img.AsImageSkia();
-  for (const gfx::ImageSkiaRep& rep : skia.image_reps()) {
-    const SkBitmap& candidate = rep.GetBitmap();
+  const gfx::ImageSkiaRep rep2x = skia.GetRepresentation(2.0f);
+  if (!rep2x.is_null()) {
+    const SkBitmap &candidate = rep2x.GetBitmap();
+    if (!candidate.empty() && !candidate.isNull() && candidate.width() <= 128 &&
+        candidate.height() <= 128) {
+      best_bmp = candidate;
+      best_width = candidate.width();
+    }
+  }
+  for (const gfx::ImageSkiaRep &rep : skia.image_reps()) {
+    const SkBitmap &candidate = rep.GetBitmap();
     if (!candidate.empty() && !candidate.isNull() &&
         candidate.width() > best_width && candidate.width() <= 128 &&
         candidate.height() <= 128) {
@@ -774,20 +824,37 @@ std::string EncodeFaviconDataUrl(content::WebContents* wc) {
   }
   if (best_bmp.empty() || best_bmp.isNull()) {
     best_bmp = img.AsBitmap();
+    best_width = best_bmp.width();
   }
   if (best_bmp.empty() || best_bmp.isNull() || best_bmp.width() > 128 ||
       best_bmp.height() > 128) {
     return std::string();
   }
-  std::optional<std::vector<uint8_t>> png =
-      gfx::PNGCodec::EncodeBGRASkBitmap(best_bmp, /*discard_transparency=*/false);
+  if (out_hi_res) {
+    *out_hi_res = (best_width >= 32);
+  }
+  static base::NoDestructor<std::unordered_map<uint64_t, std::string>> cache;
+  const uint64_t key =
+      (static_cast<uint64_t>(best_bmp.getGenerationID()) << 16) |
+      (static_cast<uint64_t>(best_bmp.width() & 0xff) << 8) |
+      static_cast<uint64_t>(best_bmp.height() & 0xff);
+  if (auto it = cache->find(key); it != cache->end()) {
+    return it->second;
+  }
+  std::optional<std::vector<uint8_t>> png = gfx::PNGCodec::EncodeBGRASkBitmap(
+      best_bmp, /*discard_transparency=*/false);
   if (!png || png->empty()) {
     return std::string();
   }
-  return "data:image/png;base64," + base::Base64Encode(*png);
+  std::string encoded = "data:image/png;base64," + base::Base64Encode(*png);
+  if (cache->size() >= 256) {
+    cache->clear();
+  }
+  cache->emplace(key, encoded);
+  return encoded;
 }
 
-std::string BuildFavicon2Url(const Profile* profile, const GURL& page_url) {
+std::string BuildFavicon2Url(const Profile *profile, const GURL &page_url) {
   if (!profile || profile->IsOffTheRecord() || !page_url.is_valid() ||
       !page_url.SchemeIsHTTPOrHTTPS()) {
     return std::string();
@@ -797,24 +864,23 @@ std::string BuildFavicon2Url(const Profile* profile, const GURL& page_url) {
          base::EscapeQueryParamValue(page_url.spec(), /*use_plus=*/false);
 }
 
-BrowserWindowInterface* ResolveOwningBrowserForWebContents(
-    Profile* profile,
-    content::WebContents* wc) {
+BrowserWindowInterface *
+ResolveOwningBrowserForWebContents(Profile *profile, content::WebContents *wc) {
   if (wc) {
-    if (auto* binding = static_cast<ChromeBindingUserData*>(
+    if (auto *binding = static_cast<ChromeBindingUserData *>(
             wc->GetUserData(kChromeBindingUserDataKey));
         binding && binding->browser) {
       return binding->browser;
     }
   }
   if (profile) {
-    if (auto* collection = ProfileBrowserCollection::GetForProfile(profile)) {
+    if (auto *collection = ProfileBrowserCollection::GetForProfile(profile)) {
       if (wc) {
-        if (BrowserWindowInterface* b = collection->FindBrowserWithTab(wc)) {
+        if (BrowserWindowInterface *b = collection->FindBrowserWithTab(wc)) {
           return b;
         }
       }
-      if (BrowserWindowInterface* active = collection->GetLastActiveBrowser()) {
+      if (BrowserWindowInterface *active = collection->GetLastActiveBrowser()) {
         return active;
       }
     }
@@ -822,18 +888,18 @@ BrowserWindowInterface* ResolveOwningBrowserForWebContents(
   return nullptr;
 }
 
-void DismissModalIfBound(content::WebContents* wc) {
+void DismissModalIfBound(content::WebContents *wc) {
   if (!wc) {
     return;
   }
-  if (auto* binding = static_cast<ChromeBindingUserData*>(
+  if (auto *binding = static_cast<ChromeBindingUserData *>(
           wc->GetUserData(kChromeBindingUserDataKey));
       binding && binding->close_modal_cb) {
     binding->close_modal_cb.Run();
   }
 }
 
-base::ListValue ReadAgentAuditTail(const Profile* profile) {
+base::ListValue ReadAgentAuditTail(const Profile *profile) {
   base::ListValue entries;
   if (!profile) {
     return entries;
@@ -846,7 +912,7 @@ base::ListValue ReadAgentAuditTail(const Profile* profile) {
     return entries;
   }
   base::ScopedFD scoped_fd(fd);
-  struct stat st {};
+  struct stat st{};
   if (fstat(scoped_fd.get(), &st) != 0 || !S_ISREG(st.st_mode) ||
       st.st_size <= 0) {
     return entries;
@@ -907,7 +973,7 @@ base::ListValue ReadAgentAuditTail(const Profile* profile) {
     notice.Set("outcome", "truncated");
     entries.Append(std::move(notice));
   }
-  for (auto& item : newest_first) {
+  for (auto &item : newest_first) {
     if (entries.size() >= kMaxAuditEntries) {
       break;
     }
@@ -918,15 +984,15 @@ base::ListValue ReadAgentAuditTail(const Profile* profile) {
 
 base::DictValue DetectInstalledBrowsers() {
   base::DictValue out;
-  const char* home_env = std::getenv("HOME");
+  const char *home_env = std::getenv("HOME");
   base::FilePath home = home_env ? base::FilePath(home_env) : base::FilePath();
   base::FilePath app_sup =
       home.AppendASCII("Library").AppendASCII("Application Support");
   struct Candidate {
-    const char* id;
-    const char* app_bundle_a;
-    const char* app_bundle_b;
-    const char* profile_rel;
+    const char *id;
+    const char *app_bundle_a;
+    const char *app_bundle_b;
+    const char *profile_rel;
   };
   static constexpr Candidate kCandidates[] = {
       {"chrome", "/Applications/Google Chrome.app", nullptr, "Google/Chrome"},
@@ -938,13 +1004,13 @@ base::DictValue DetectInstalledBrowsers() {
        "BraveSoftware/Brave-Browser"},
       {"edge", "/Applications/Microsoft Edge.app", nullptr, "Microsoft Edge"},
   };
-  for (const auto& c : kCandidates) {
+  for (const auto &c : kCandidates) {
     bool has_app = base::PathExists(base::FilePath(c.app_bundle_a));
     if (!has_app && c.app_bundle_b) {
       has_app = base::PathExists(base::FilePath(c.app_bundle_b));
     }
-    const bool has_prof = !home.empty() &&
-                          base::PathExists(app_sup.AppendASCII(c.profile_rel));
+    const bool has_prof =
+        !home.empty() && base::PathExists(app_sup.AppendASCII(c.profile_rel));
     out.Set(c.id, has_app || has_prof);
   }
   const bool has_html =
@@ -955,19 +1021,19 @@ base::DictValue DetectInstalledBrowsers() {
            home.AppendASCII("Desktop").AppendASCII("Bookmarks.html")));
   const bool has_safari_html =
       !home.empty() &&
-      (base::PathExists(
-           home.AppendASCII("Downloads").AppendASCII("Safari Bookmarks.html")) ||
+      (base::PathExists(home.AppendASCII("Downloads")
+                            .AppendASCII("Safari Bookmarks.html")) ||
        has_html);
   out.Set("html", has_html);
   out.Set("safari_html", has_safari_html);
   return out;
 }
 
-base::DictValue BuildSettingsSnapshot(Profile* profile) {
+base::DictValue BuildSettingsSnapshot(Profile *profile) {
   base::DictValue out;
   out.Set("theme", AssThemeConfig::FromProfile(profile).ToDict());
 
-  const PrefService* prefs = profile ? profile->GetPrefs() : nullptr;
+  const PrefService *prefs = profile ? profile->GetPrefs() : nullptr;
 
   std::string startup =
       prefs ? prefs->GetString(kPrefGeneralStartup) : "restore";
@@ -1031,6 +1097,11 @@ base::DictValue BuildSettingsSnapshot(Profile* profile) {
           prefs ? prefs->GetBoolean(kPrefTabsSplitEdgeDrag) : true);
   out.Set("duplicate_shield",
           prefs ? prefs->GetBoolean(kPrefTabsDuplicateShield) : true);
+  const double swipe_sens =
+      prefs && prefs->FindPreference(kPrefTabsSwipeSensitivity)
+          ? std::clamp(prefs->GetDouble(kPrefTabsSwipeSensitivity), 0.45, 1.50)
+          : 0.72;
+  out.Set("swipe_sensitivity", swipe_sens);
 
   std::string shield_level =
       prefs ? prefs->GetString(kPrefPrivacyShieldLevel) : "standard";
@@ -1043,10 +1114,45 @@ base::DictValue BuildSettingsSnapshot(Profile* profile) {
   out.Set("private_strict_shield",
           prefs ? prefs->GetBoolean(kPrefPrivacyPrivateStrict) : true);
   out.Set("shield_rule_count", static_cast<int>(ass_perf_shield_rule_count()));
-  const AssShieldProfileStats* shield_stats =
+  const AssShieldProfileStats *shield_stats =
       AssShieldProfileStats::FromProfile(profile);
   out.Set("shield_blocked_total",
           shield_stats ? shield_stats->total_blocked() : 0);
+
+  out.Set("strict_pq_mode",
+          prefs ? prefs->GetBoolean(kPrefPrivacyStrictPqMode) : false);
+  base::ListValue pq_allowlist;
+  if (prefs) {
+    for (const base::Value& entry :
+         prefs->GetList(kPrefPrivacyStrictPqAllowlist)) {
+      if (entry.is_string()) {
+        std::string host = NormalizeStrictPqHost(entry.GetString());
+        if (!host.empty()) {
+          pq_allowlist.Append(std::move(host));
+        }
+      }
+    }
+  }
+  out.Set("strict_pq_allowlist", std::move(pq_allowlist));
+  out.Set("pq_cnsa2_enabled",
+          prefs ? prefs->GetBoolean(kPrefPrivacyCnsa2Enabled) : false);
+
+  const PrefService* local_state =
+      g_browser_process ? g_browser_process->local_state() : nullptr;
+  std::string secure_dns_mode =
+      local_state ? local_state->GetString(prefs::kDnsOverHttpsMode)
+                  : "automatic";
+  if (!IsSupportedSecureDnsMode(secure_dns_mode)) {
+    secure_dns_mode = "automatic";
+  }
+  out.Set("secure_dns_mode", secure_dns_mode);
+  out.Set("secure_dns_templates",
+          local_state ? local_state->GetString(prefs::kDnsOverHttpsTemplates)
+                      : "");
+  out.Set("ech_enabled",
+          local_state
+              ? local_state->GetBoolean(prefs::kEncryptedClientHelloEnabled)
+              : true);
 
   std::string sleep_policy =
       prefs ? prefs->GetString(kPrefPerfSleepPolicy) : "balanced";
@@ -1057,7 +1163,7 @@ base::DictValue BuildSettingsSnapshot(Profile* profile) {
   out.Set("ram_inspector",
           prefs ? prefs->GetBoolean(kPrefPerfRamInspector) : true);
 
-  ass_agent::AssAgentService* agent_service =
+  ass_agent::AssAgentService *agent_service =
       profile ? ass_agent::AssAgentServiceFactory::GetForProfile(profile)
               : nullptr;
   out.Set("agent_enabled", agent_service ? agent_service->IsEnabled() : false);
@@ -1070,7 +1176,7 @@ base::DictValue BuildSettingsSnapshot(Profile* profile) {
 
   base::ListValue conns;
   if (agent_service) {
-    for (const auto& c : agent_service->ListConnections()) {
+    for (const auto &c : agent_service->ListConnections()) {
       base::DictValue item;
       item.Set("agent_id", base::NumberToString(c.agent_id));
       item.Set("client_name", c.client_name);
@@ -1090,6 +1196,12 @@ base::DictValue BuildSettingsSnapshot(Profile* profile) {
       prefs ? prefs->GetString(kPrefSyncDeviceName) : "macbook-pro";
   out.Set("sync_device_name",
           device_name.empty() ? "macbook-pro" : device_name);
+  for (auto [k, v] : GetSyncStatusDict(profile)) {
+    out.Set(k, std::move(v));
+  }
+  for (auto [k, v] : GetUpdaterStatusDict(profile)) {
+    out.Set(k, std::move(v));
+  }
 
   std::string search_engine =
       prefs ? prefs->GetString(kPrefSearchEngine) : "google";
@@ -1107,4 +1219,260 @@ base::DictValue BuildSettingsSnapshot(Profile* profile) {
   return out;
 }
 
-}  // namespace ass_webui
+namespace {
+
+struct LiveWebUIListenerEntry {
+  uintptr_t profile_key = 0;
+  StartBlendCallback blend_cb;
+  base::RepeatingClosure start_prefs_cb;
+  base::RepeatingClosure spaces_changed_cb;
+  base::RepeatingClosure theme_changed_cb;
+};
+
+std::unordered_map<void *, LiveWebUIListenerEntry> &LiveListeners() {
+  static base::NoDestructor<std::unordered_map<void *, LiveWebUIListenerEntry>>
+      map;
+  return *map;
+}
+
+base::RepeatingClosure &MacSpacesMenuRefreshCallback() {
+  static base::NoDestructor<base::RepeatingClosure> cb;
+  return *cb;
+}
+
+} // namespace
+
+bool IsValidStartPhotoDataUrl(std::string_view url) {
+  static constexpr std::string_view kHeads[] = {
+      "data:image/webp;base64,",
+      "data:image/jpeg;base64,",
+      "data:image/png;base64,",
+  };
+  if (url.size() > kMaxStartPhotoDataUrlChars) {
+    return false;
+  }
+  std::string_view body;
+  for (std::string_view head : kHeads) {
+    if (url.starts_with(head)) {
+      body = url.substr(head.size());
+      break;
+    }
+  }
+  if (body.empty() || body.size() % 4 != 0) {
+    return false;
+  }
+  // Base64 alone, with its one or two padding characters at the end.
+  size_t padding = 0;
+  while (padding < 2 && body[body.size() - 1 - padding] == '=') {
+    ++padding;
+  }
+  for (char ch : body.substr(0, body.size() - padding)) {
+    const bool ok = (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') ||
+                    (ch >= '0' && ch <= '9') || ch == '+' || ch == '/';
+    if (!ok) {
+      return false;
+    }
+  }
+  return true;
+}
+
+std::optional<base::DictValue>
+SanitizeImageGridDict(const base::DictValue &raw) {
+  std::optional<int> cols = raw.FindInt("cols");
+  std::optional<int> rows = raw.FindInt("rows");
+  const std::string *data = raw.FindString("data");
+  if (!cols || !rows || !data || *cols < 16 || *cols > 72 || *rows < 10 ||
+      *rows > 48) {
+    return std::nullopt;
+  }
+  const size_t expected =
+      static_cast<size_t>(*cols) * static_cast<size_t>(*rows);
+  if (data->size() != expected) {
+    return std::nullopt;
+  }
+  std::string lower;
+  lower.reserve(expected);
+  for (char ch : *data) {
+    if (!base::IsHexDigit(ch)) {
+      return std::nullopt;
+    }
+    lower.push_back(base::ToLowerASCII(ch));
+  }
+  base::DictValue clean;
+  clean.Set("cols", *cols);
+  clean.Set("rows", *rows);
+  clean.Set("data", std::move(lower));
+  // How the dots were made and are drawn (webui/dot-art.js). A grid without
+  // them is drawn as before.
+  if (const std::string *look = raw.FindString("look");
+      look && (*look == "halftone" || *look == "stipple" || *look == "grid")) {
+    clean.Set("look", *look);
+  }
+  if (std::optional<int> contrast = raw.FindInt("contrast");
+      contrast && *contrast >= 0 && *contrast <= 100) {
+    clean.Set("contrast", *contrast);
+  }
+  if (raw.FindBool("invert").value_or(false)) {
+    clean.Set("invert", true);
+  }
+  if (raw.FindBool("cutout").value_or(false)) {
+    clean.Set("cutout", true);
+  }
+  return clean;
+}
+
+base::DictValue SanitizeStartArtDict(const base::DictValue &raw) {
+  base::DictValue out;
+  const std::string *style = raw.FindString("style");
+  std::string clean_style =
+      (style && IsSupportedArtStyle(*style)) ? *style : "mark";
+  const std::string *motion = raw.FindString("motion");
+  std::string clean_motion =
+      (motion && IsSupportedArtMotion(*motion)) ? *motion : "gentle";
+  bool has_grid = false;
+  if (const base::DictValue *ig = raw.FindDict("imageGrid")) {
+    if (std::optional<base::DictValue> clean_ig = SanitizeImageGridDict(*ig)) {
+      out.Set("imageGrid", std::move(*clean_ig));
+      has_grid = true;
+    }
+  }
+  const std::string *photo = raw.FindString("imageDataUrl");
+  const bool has_photo = photo && IsValidStartPhotoDataUrl(*photo);
+  if (has_photo) {
+    out.Set("imageDataUrl", *photo);
+  }
+  // A picture style without its picture falls back: the photo to its dots,
+  // the dots to the mark.
+  if (clean_style == "custom-photo" && !has_photo) {
+    clean_style = "custom-image";
+  }
+  if (clean_style == "custom-image" && !has_grid) {
+    clean_style = "mark";
+  }
+  out.Set("style", std::move(clean_style));
+  out.Set("motion", std::move(clean_motion));
+  return out;
+}
+
+void RegisterLiveWebUIListener(void *token, Profile *profile,
+                               StartBlendCallback blend_cb,
+                               base::RepeatingClosure start_prefs_cb,
+                               base::RepeatingClosure spaces_changed_cb,
+                               base::RepeatingClosure theme_changed_cb) {
+  if (!token || !profile) {
+    return;
+  }
+  LiveListeners()[token] = LiveWebUIListenerEntry{
+      reinterpret_cast<uintptr_t>(profile), std::move(blend_cb),
+      std::move(start_prefs_cb), std::move(spaces_changed_cb),
+      std::move(theme_changed_cb)};
+}
+
+void UnregisterLiveWebUIListener(void *token) { LiveListeners().erase(token); }
+
+void NotifyStartBlend(Profile *profile, const base::DictValue &blend) {
+  if (!profile) {
+    return;
+  }
+  const uintptr_t key = reinterpret_cast<uintptr_t>(profile);
+  std::vector<StartBlendCallback> targets;
+  for (const auto &[_, entry] : LiveListeners()) {
+    if (entry.profile_key == key && entry.blend_cb) {
+      targets.push_back(entry.blend_cb);
+    }
+  }
+  for (const auto &cb : targets) {
+    cb.Run(blend);
+  }
+}
+
+void NotifyStartPrefsChanged(Profile *profile) {
+  if (!profile) {
+    return;
+  }
+  const uintptr_t key = reinterpret_cast<uintptr_t>(profile);
+  std::vector<base::RepeatingClosure> targets;
+  for (const auto &[_, entry] : LiveListeners()) {
+    if (entry.profile_key == key && entry.start_prefs_cb) {
+      targets.push_back(entry.start_prefs_cb);
+    }
+  }
+  for (const auto &cb : targets) {
+    cb.Run();
+  }
+}
+
+void NotifySpacesChanged(Profile *profile) {
+  if (!profile) {
+    return;
+  }
+  const uintptr_t key = reinterpret_cast<uintptr_t>(profile);
+  std::vector<base::RepeatingClosure> targets;
+  for (const auto &[_, entry] : LiveListeners()) {
+    if (entry.profile_key == key && entry.spaces_changed_cb) {
+      targets.push_back(entry.spaces_changed_cb);
+    }
+  }
+  for (const auto &cb : targets) {
+    cb.Run();
+  }
+}
+
+void NotifyAssThemeChanged(Profile *profile) {
+  if (!profile) {
+    return;
+  }
+  const uintptr_t key = reinterpret_cast<uintptr_t>(profile);
+  std::vector<base::RepeatingClosure> targets;
+  for (const auto &[_, entry] : LiveListeners()) {
+    if (entry.profile_key == key && entry.theme_changed_cb) {
+      targets.push_back(entry.theme_changed_cb);
+    }
+  }
+  for (const auto &cb : targets) {
+    cb.Run();
+  }
+}
+
+SkColor ResolveActiveSpacePageBackground(Profile *profile) {
+  const bool sys_dark =
+      ui::NativeTheme::GetInstanceForNativeUi()->preferred_color_scheme() ==
+      ui::NativeTheme::PreferredColorScheme::kDark;
+  SkColor ink = sys_dark ? SK_ColorWHITE : SK_ColorBLACK;
+  SkColor ground = sys_dark ? SK_ColorBLACK : SK_ColorWHITE;
+  if (profile) {
+    const AssThemeConfig cfg = AssThemeConfig::FromProfile(profile);
+    if (cfg.ink_hex && cfg.ground_hex) {
+      if (auto pi = AssWebUIController::ParseHexColor(*cfg.ink_hex)) {
+        ink = *pi;
+      }
+      if (auto pg = AssWebUIController::ParseHexColor(*cfg.ground_hex)) {
+        ground = *pg;
+      }
+    }
+  }
+  const bool dark = SkColorGetR(ground) * 299 + SkColorGetG(ground) * 587 +
+                        SkColorGetB(ground) * 114 <
+                    128000;
+  if (!dark) {
+    return ground;
+  }
+  auto mix = [](uint8_t a, uint8_t b, double t) {
+    return static_cast<uint8_t>(std::lround(a * t + b * (1.0 - t)));
+  };
+  return SkColorSetRGB(mix(SkColorGetR(ink), SkColorGetR(ground), 0.06),
+                       mix(SkColorGetG(ink), SkColorGetG(ground), 0.06),
+                       mix(SkColorGetB(ink), SkColorGetB(ground), 0.06));
+}
+
+void SetMacSpacesMenuRefreshCallback(base::RepeatingClosure cb) {
+  MacSpacesMenuRefreshCallback() = std::move(cb);
+}
+
+void NotifyMacSpacesMenuChanged() {
+  if (MacSpacesMenuRefreshCallback()) {
+    MacSpacesMenuRefreshCallback().Run();
+  }
+}
+
+} // namespace ass_webui

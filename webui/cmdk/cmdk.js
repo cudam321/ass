@@ -139,13 +139,11 @@
       ['circle', { cx: 8, cy: 5.2, r: 0.8 }],
     ],
     gear: [
-      ['circle', { cx: 8, cy: 8, r: 2 }],
-      ['path', { d: 'M8 2.4v1.8M8 11.8v1.8M2.4 8h1.8M11.8 8h1.8M4 4l1.3 1.3M10.7 10.7 12 12M4 12l1.3-1.3M10.7 5.3 12 4' }],
+      ['path', { d: 'M2.75 5h6M12.25 5h1M2.75 11h1M7.25 11h6' }],
+      ['circle', { cx: 10.5, cy: 5, r: 1.6 }],
+      ['circle', { cx: 5.5, cy: 11, r: 1.6 }],
     ],
-    agent: [
-      ['rect', { x: 3, y: 4.6, width: 10, height: 8, rx: 2 }],
-      ['path', { d: 'M8 2.4v2.2M6 8.2v.8M10 8.2v.8' }],
-    ],
+    agent: [['path', { d: 'M8 2.5c.55 2.9 2.6 4.95 5.5 5.5-2.9.55-4.95 2.6-5.5 5.5-.55-2.9-2.6-4.95-5.5-5.5 2.9-.55 4.95-2.6 5.5-5.5Z' }]],
     sidebar: [
       ['rect', { x: 2.5, y: 3, width: 11, height: 10, rx: 1.8 }],
       ['path', { d: 'M6.2 3v10' }],
@@ -163,7 +161,7 @@
     mask: [['path', { d: 'M2 8.5c2-3 10-3 12 0M5 11.5a2 2 0 1 0 0-4 2 2 0 0 0 0 4Zm6 0a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z' }]],
     expand: [['path', { d: 'M3 6.4V3h3.4M13 6.4V3H9.6M3 9.6V13h3.4M13 9.6V13H9.6' }]],
     puzzle: [['path', { d: 'M3 5.4h2.4a1.4 1.4 0 1 1 2.8 0H10.6v2.4a1.4 1.4 0 1 1 0 2.8V13H3Z' }]],
-    bookmark: SPACE_ICONS.star,
+    bookmark: [['path', { d: 'M4.2 2.8h7.6a1 1 0 0 1 1 1v9.8L8 10.6l-4.8 3V3.8a1 1 0 0 1 1-1Z' }]],
     history: [
       ['circle', { cx: 8, cy: 8, r: 5.5 }],
       ['path', { d: 'M8 5v3.2l2.1 1.3' }],
@@ -222,6 +220,8 @@
   let typed = false;
   let prefilled = false;
   let done = false;
+  let kbNav = false;
+  let lastPt = null;
   // Bookmarks and history from ass.cmdk.query. Only the answer to the latest
   // request (querySeq) is kept; an older one arriving late is dropped.
   let remote = { query: null, bookmarks: [], history: [] };
@@ -500,6 +500,7 @@
   }
 
   function receiveRemote(sent, res) {
+    if (typed) kbNav = true;
     remote = {
       query: sent.toLowerCase(),
       bookmarks: cleanEntries(res && res.bookmarks),
@@ -574,7 +575,10 @@
     const end = el('span', 'row-end');
     if (item.space) {
       const b = el('span', 'space-badge');
-      b.append(spaceIcon(item.space.icon), document.createTextNode(item.space.name || 'Space'));
+      b.append(
+        spaceIcon(item.space.icon),
+        el('span', 'space-badge-label', item.space.name || 'Space'),
+      );
       end.append(b);
     }
     if (item.keys) for (const k of item.keys) end.append(el('kbd', 'key', k));
@@ -607,23 +611,29 @@
       ...(commandFirst ? [...commands, ...pages] : [...pages, ...commands]),
     ];
 
-    const groups = [];
-    let current = null;
-    items.forEach((item, i) => {
-      if (!current || current.name !== item.group) {
-        current = { name: item.group, node: el('div', 'group') };
-        current.node.setAttribute('role', 'group');
-        if (item.group) {
-          const label = el('div', 'group-label', item.group);
-          label.id = 'cmdk-group-' + groups.length;
-          current.node.setAttribute('aria-labelledby', label.id);
-          current.node.append(label);
+    if (!items.length) {
+      const empty = el('div', 'list-empty', 'Type to search, enter a URL, or run a command');
+      empty.setAttribute('role', 'status');
+      list.replaceChildren(empty);
+    } else {
+      const groups = [];
+      let current = null;
+      items.forEach((item, i) => {
+        if (!current || current.name !== item.group) {
+          current = { name: item.group, node: el('div', 'group') };
+          current.node.setAttribute('role', 'group');
+          if (item.group) {
+            const label = el('div', 'group-label', item.group);
+            label.id = 'cmdk-group-' + groups.length;
+            current.node.setAttribute('aria-labelledby', label.id);
+            current.node.append(label);
+          }
+          groups.push(current);
         }
-        groups.push(current);
-      }
-      current.node.append(rowFor(item, i));
-    });
-    list.replaceChildren(...groups.map((g) => g.node));
+        current.node.append(rowFor(item, i));
+      });
+      list.replaceChildren(...groups.map((g) => g.node));
+    }
 
     const keep = prevKey ? items.findIndex((it) => it.key === prevKey) : -1;
     select(keep >= 0 ? keep : 0, keep >= 0 ? false : true);
@@ -674,6 +684,8 @@
 
   input.addEventListener('input', () => {
     typed = true;
+    kbNav = true;
+    delete fieldIco.dataset.nav;
     items = [];
     render();
     list.scrollTop = 0;
@@ -685,12 +697,18 @@
     const ctrlOnly = e.ctrlKey && !e.metaKey && !e.altKey;
     if (e.key === 'ArrowDown' || (ctrlOnly && (e.key === 'n' || e.key === 'N'))) {
       e.preventDefault();
+      kbNav = true;
+      fieldIco.dataset.nav = 'true';
       select(selected + 1, true);
     } else if (e.key === 'ArrowUp' || (ctrlOnly && (e.key === 'p' || e.key === 'P'))) {
       e.preventDefault();
+      kbNav = true;
+      fieldIco.dataset.nav = 'true';
       select(selected - 1, true);
     } else if (e.key === 'Tab') {
       e.preventDefault();
+      kbNav = true;
+      fieldIco.dataset.nav = 'true';
       select(selected + (e.shiftKey ? -1 : 1), true);
     } else if (e.key === 'Enter') {
       e.preventDefault();
@@ -714,10 +732,22 @@
   });
 
   list.addEventListener('pointermove', (e) => {
+    if (kbNav) {
+      if (!lastPt) {
+        lastPt = { x: e.clientX, y: e.clientY };
+        return;
+      }
+      if (Math.hypot(e.clientX - lastPt.x, e.clientY - lastPt.y) < 3) return;
+      kbNav = false;
+    }
+    lastPt = { x: e.clientX, y: e.clientY };
     const row = e.target.closest('.row');
     if (!row) return;
     const i = Number(row.dataset.index);
-    if (i !== selected) select(i, false);
+    if (i !== selected) {
+      fieldIco.dataset.nav = 'true';
+      select(i, false);
+    }
   });
 
   list.addEventListener('mousedown', (e) => {

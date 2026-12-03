@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-surface="neutral">
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -11,12 +11,12 @@
     <script type="module" src="agents.js"></script>
   </head>
   <body>
-    <div class="sh-frame" role="dialog" aria-labelledby="ag-title">
+    <div class="sh-frame">
       <div class="sh-surface">
       <header class="sh-bar">
         <div class="ag-bar-id">
           <span class="ag-bar-ico" aria-hidden="true">
-            <svg viewBox="0 0 16 16"><path d="M8 2.2l1.35 3.45L12.8 7l-3.45 1.35L8 11.8l-1.35-3.45L3.2 7l3.45-1.35Z"></path><circle class="ai-dot" cx="12.5" cy="3.5" r="1"></circle></svg>
+            <svg viewBox="0 0 16 16"><path d="M8 2.5c.55 2.9 2.6 4.95 5.5 5.5-2.9.55-4.95 2.6-5.5 5.5-.55-2.9-2.6-4.95-5.5-5.5 2.9-.55 4.95-2.6 5.5-5.5Z"></path></svg>
           </span>
           <h1 id="ag-title">AI Agents</h1>
           <span class="ag-status-pill" id="socket-pill" data-state="off" role="status" aria-live="polite">
@@ -40,11 +40,11 @@
       <div class="ag-body">
         <aside class="ag-orbital-col" aria-label="Agent presence">
           <div class="ag-stage">
-            <canvas class="ag-canvas" id="orbital" aria-hidden="true"></canvas>
             <div class="ag-hud-top">
-              <span class="ag-tag">Orbital</span>
+              <span class="ag-tag">Presence</span>
               <span class="ag-readout num" id="readout">Off</span>
             </div>
+            <canvas class="ag-canvas" id="orbital" width="96" height="96" aria-hidden="true"></canvas>
           </div>
           <div class="ag-meta">
             <div class="ag-meta-row"><span class="ag-meta-key">Socket</span><span class="ag-meta-val num">agent.sock · 0600</span></div>

@@ -22,14 +22,19 @@
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/ass_agent/ass_agent_service.h"
 #include "chrome/browser/ass_webui/ass_importer.h"
+#include "chrome/browser/ass_webui/ass_pq_throttle.h"
 #include "chrome/browser/ass_webui/ass_spaces_store.h"
+#include "chrome/browser/ass_webui/ass_pq_updater.h"
+#include "chrome/browser/ass_webui/ass_sync_service.h"
 #include "chrome/browser/ass_webui/ass_theme_manager.h"
 #include "chrome/browser/ass_webui/ass_webui_common.h"
 #include "chrome/browser/ass_webui/ass_webui_controller.h"
 #include "chrome/browser/bookmarks/bookmark_model_factory.h"
+#include "chrome/browser/browser_process.h"
 #include "chrome/browser/browsing_data/chrome_browsing_data_remover_constants.h"
 #include "chrome/browser/history/history_service_factory.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/common/pref_names.h"
 #include "chrome/browser/themes/theme_service.h"
 #include "chrome/browser/themes/theme_service_factory.h"
 #include "chrome/browser/ui/browser_commands.h"
@@ -61,19 +66,103 @@
 #include "extensions/common/extension.h"
 #include "extensions/common/manifest.h"
 #include "extensions/common/manifest_handlers/manifest_url_handlers.h"
+#include "net/dns/public/dns_over_https_config.h"
 #include "ui/base/page_transition_types.h"
 #include "ui/base/window_open_disposition.h"
 #include "url/gurl.h"
 
 namespace ass_webui {
 
+namespace {
+
+// A Space's start page art as ass.getStartPrefs, ass.setArtPrefs and
+// 'ass-start-prefs-changed' carry it. The photo is up to 750,000 characters,
+// so it goes out only while it is the art, or when the page asked for it;
+// `has_photo` says one is kept.
+void SetStartArtFields(const base::DictValue &art, bool with_photo,
+                       base::DictValue *out) {
+  const std::string *st = art.FindString("style");
+  out->Set("art_style", st ? *st : "mark");
+  const std::string *mo = art.FindString("motion");
+  out->Set("art_motion", mo ? *mo : "gentle");
+  if (const base::DictValue *ig = art.FindDict("imageGrid")) {
+    out->Set("image_grid", ig->Clone());
+  }
+  const std::string *photo = art.FindString("imageDataUrl");
+  out->Set("has_photo", photo != nullptr);
+  if (photo && (with_photo || (st && *st == "custom-photo"))) {
+    out->Set("image_data_url", *photo);
+  }
+}
+
+// The Spaces as a list of names shows them: without their start page photos.
+base::ListValue LoadSpacesListWithoutPhotos(const PrefService *prefs) {
+  base::ListValue spaces = LoadSpacesList(prefs);
+  for (base::Value &item : spaces) {
+    if (base::DictValue *sp = item.GetIfDict()) {
+      if (base::DictValue *art = sp->FindDict("startArt")) {
+        art->Remove("imageDataUrl");
+      }
+    }
+  }
+  return spaces;
+}
+
+// Keeps a Space's start page photo, or drops it when `url` is null. The
+// caller has checked `url` with IsValidStartPhotoDataUrl.
+bool StoreSpaceStartPhoto(PrefService *prefs, const std::string &space_id,
+                          const std::string *url) {
+  base::DictValue art = ResolveSpaceStartArt(prefs, space_id);
+  if (url) {
+    art.Set("imageDataUrl", *url);
+  } else {
+    art.Remove("imageDataUrl");
+  }
+  if (space_id == kDraftSpaceId && HasDraftSpace(prefs)) {
+    return UpdateDraftSpaceStartArt(prefs, art);
+  }
+  base::ListValue spaces = LoadSpacesList(prefs);
+  for (base::Value &item : spaces) {
+    base::DictValue *sp = item.GetIfDict();
+    const std::string *sid = sp ? sp->FindString("id") : nullptr;
+    if (sid && *sid == space_id) {
+      sp->Set("startArt", SanitizeStartArtDict(art));
+      SaveSpacesList(prefs, spaces);
+      return true;
+    }
+  }
+  return false;
+}
+
+// The Library's new Space form names the art by style and motion alone. The
+// picture the draft already keeps, its dots and its photo, stays unless the
+// form sends that field itself; a null there still removes it.
+void KeepDraftPicture(const PrefService *prefs, base::DictValue *patch) {
+  base::DictValue *art = patch->FindDict("startArt");
+  if (!art || !HasDraftSpace(prefs)) {
+    return;
+  }
+  const base::DictValue kept = ResolveSpaceStartArt(prefs, kDraftSpaceId);
+  if (!art->Find("imageGrid")) {
+    if (const base::DictValue *grid = kept.FindDict("imageGrid")) {
+      art->Set("imageGrid", grid->Clone());
+    }
+  }
+  if (!art->Find("imageDataUrl")) {
+    if (const std::string *photo = kept.FindString("imageDataUrl")) {
+      art->Set("imageDataUrl", *photo);
+    }
+  }
+}
+
+} // namespace
+
 class AssWebUIMessageHandler::ClearDataObserver final
     : public content::BrowsingDataRemover::Observer {
- public:
+public:
   ClearDataObserver(
-      content::BrowsingDataRemover* remover,
-      std::string callback_id,
-      base::OnceCallback<void(ClearDataObserver*, std::string, uint64_t)>
+      content::BrowsingDataRemover *remover, std::string callback_id,
+      base::OnceCallback<void(ClearDataObserver *, std::string, uint64_t)>
           on_done)
       : callback_id_(std::move(callback_id)), on_done_(std::move(on_done)) {
     observation_.Observe(remover);
@@ -87,24 +176,20 @@ class AssWebUIMessageHandler::ClearDataObserver final
     }
   }
 
- private:
+private:
   std::string callback_id_;
-  base::OnceCallback<void(ClearDataObserver*, std::string, uint64_t)> on_done_;
+  base::OnceCallback<void(ClearDataObserver *, std::string, uint64_t)> on_done_;
   base::ScopedObservation<content::BrowsingDataRemover,
                           content::BrowsingDataRemover::Observer>
       observation_{this};
 };
 
-AssWebUIMessageHandler::AssWebUIMessageHandler(bool allow_theme_writes,
-                                               bool allow_settings_writes,
-                                               bool allow_agent_writes,
-                                               bool allow_welcome_writes,
-                                               bool welcome_gated,
-                                               bool allow_extensions_writes,
-                                               bool allow_history_writes,
-                                               bool allow_downloads_writes,
-                                               bool allow_library_writes,
-                                               bool allow_about_access)
+AssWebUIMessageHandler::AssWebUIMessageHandler(
+    bool allow_theme_writes, bool allow_settings_writes,
+    bool allow_agent_writes, bool allow_welcome_writes, bool welcome_gated,
+    bool allow_extensions_writes, bool allow_history_writes,
+    bool allow_downloads_writes, bool allow_library_writes,
+    bool allow_about_access)
     : allow_theme_writes_(allow_theme_writes),
       allow_settings_writes_(allow_settings_writes),
       allow_agent_writes_(allow_agent_writes),
@@ -116,7 +201,9 @@ AssWebUIMessageHandler::AssWebUIMessageHandler(bool allow_theme_writes,
       allow_library_writes_(allow_library_writes),
       allow_about_access_(allow_about_access) {}
 
-AssWebUIMessageHandler::~AssWebUIMessageHandler() = default;
+AssWebUIMessageHandler::~AssWebUIMessageHandler() {
+  UnregisterLiveWebUIListener(this);
+}
 
 void AssWebUIMessageHandler::RegisterMessages() {
   web_ui()->RegisterMessageCallback(
@@ -178,6 +265,36 @@ void AssWebUIMessageHandler::RegisterMessages() {
         "ass.setSettings",
         base::BindRepeating(&AssWebUIMessageHandler::HandleSetSettings,
                             base::Unretained(this)));
+    if (allow_settings_writes_) {
+      web_ui()->RegisterMessageCallback(
+          "ass.sync.now",
+          base::BindRepeating(&AssWebUIMessageHandler::HandleSyncNow,
+                              base::Unretained(this)));
+      web_ui()->RegisterMessageCallback(
+          "ass.sync.createLocalPair",
+          base::BindRepeating(&AssWebUIMessageHandler::HandleSyncCreateLocalPair,
+                              base::Unretained(this)));
+      web_ui()->RegisterMessageCallback(
+          "ass.sync.importLocalPair",
+          base::BindRepeating(&AssWebUIMessageHandler::HandleSyncImportLocalPair,
+                              base::Unretained(this)));
+      web_ui()->RegisterMessageCallback(
+          "ass.sync.pqPairStart",
+          base::BindRepeating(&AssWebUIMessageHandler::HandleSyncPqPairStart,
+                              base::Unretained(this)));
+      web_ui()->RegisterMessageCallback(
+          "ass.sync.pqPairRespond",
+          base::BindRepeating(&AssWebUIMessageHandler::HandleSyncPqPairRespond,
+                              base::Unretained(this)));
+      web_ui()->RegisterMessageCallback(
+          "ass.sync.pqPairFinish",
+          base::BindRepeating(&AssWebUIMessageHandler::HandleSyncPqPairFinish,
+                              base::Unretained(this)));
+      web_ui()->RegisterMessageCallback(
+          "ass.updater.check",
+          base::BindRepeating(&AssWebUIMessageHandler::HandleUpdaterCheck,
+                              base::Unretained(this)));
+    }
     if (allow_agent_writes_) {
       web_ui()->RegisterMessageCallback(
           "ass.stopAllAgents",
@@ -318,6 +435,30 @@ void AssWebUIMessageHandler::RegisterMessages() {
         base::BindRepeating(&AssWebUIMessageHandler::HandleLibraryCreateSpace,
                             base::Unretained(this)));
     web_ui()->RegisterMessageCallback(
+        "ass.library.reorderSpaces",
+        base::BindRepeating(&AssWebUIMessageHandler::HandleLibraryReorderSpaces,
+                            base::Unretained(this)));
+    web_ui()->RegisterMessageCallback(
+        "ass.library.beginDraftSpace",
+        base::BindRepeating(
+            &AssWebUIMessageHandler::HandleLibraryBeginDraftSpace,
+            base::Unretained(this)));
+    web_ui()->RegisterMessageCallback(
+        "ass.library.updateDraftSpace",
+        base::BindRepeating(
+            &AssWebUIMessageHandler::HandleLibraryUpdateDraftSpace,
+            base::Unretained(this)));
+    web_ui()->RegisterMessageCallback(
+        "ass.library.commitDraftSpace",
+        base::BindRepeating(
+            &AssWebUIMessageHandler::HandleLibraryCommitDraftSpace,
+            base::Unretained(this)));
+    web_ui()->RegisterMessageCallback(
+        "ass.library.cancelDraftSpace",
+        base::BindRepeating(
+            &AssWebUIMessageHandler::HandleLibraryCancelDraftSpace,
+            base::Unretained(this)));
+    web_ui()->RegisterMessageCallback(
         "ass.library.moveTabToSpace",
         base::BindRepeating(
             &AssWebUIMessageHandler::HandleLibraryMoveTabToSpace,
@@ -373,48 +514,48 @@ void AssWebUIMessageHandler::RegisterMessages() {
 }
 
 void AssWebUIMessageHandler::OnJavascriptAllowed() {
-  Profile* profile = Profile::FromWebUI(web_ui());
+  Profile *profile = Profile::FromWebUI(web_ui());
   if (!profile) {
     return;
   }
-  if (ThemeService* theme_service =
+  if (ThemeService *theme_service =
           ThemeServiceFactory::GetForProfile(profile)) {
     theme_observation_.Observe(theme_service);
   }
-  if (auto* agent = ass_agent::AssAgentServiceFactory::GetForProfile(profile)) {
+  if (auto *agent = ass_agent::AssAgentServiceFactory::GetForProfile(profile)) {
     agent_observation_.Observe(agent);
   }
   if (allow_history_writes_ && !profile->IsOffTheRecord()) {
-    if (history::HistoryService* hs = HistoryServiceFactory::GetForProfile(
+    if (history::HistoryService *hs = HistoryServiceFactory::GetForProfile(
             profile, ServiceAccessType::EXPLICIT_ACCESS)) {
       history_observation_.Observe(hs);
     }
   }
   if (allow_downloads_writes_) {
-    if (content::DownloadManager* dm = profile->GetDownloadManager()) {
+    if (content::DownloadManager *dm = profile->GetDownloadManager()) {
       download_notifier_ =
           std::make_unique<download::AllDownloadItemNotifier>(dm, this);
     }
   }
   if (allow_library_writes_) {
-    if (content::WebContents* wc =
+    if (content::WebContents *wc =
             web_ui() ? web_ui()->GetWebContents() : nullptr) {
-      if (auto* binding = static_cast<ChromeBindingUserData*>(
+      if (auto *binding = static_cast<ChromeBindingUserData *>(
               wc->GetUserData(kChromeBindingUserDataKey))) {
-        binding->wheel_phase_cb = base::BindRepeating(
-            &AssWebUIMessageHandler::FireWheelPhase,
-            weak_factory_.GetWeakPtr());
-        binding->library_show_cb = base::BindRepeating(
-            &AssWebUIMessageHandler::FireLibraryShow,
-            weak_factory_.GetWeakPtr());
+        binding->wheel_phase_cb =
+            base::BindRepeating(&AssWebUIMessageHandler::FireWheelPhase,
+                                weak_factory_.GetWeakPtr());
+        binding->library_show_cb =
+            base::BindRepeating(&AssWebUIMessageHandler::FireLibraryShow,
+                                weak_factory_.GetWeakPtr());
       }
     }
   }
-  if (PrefService* prefs = profile->GetPrefs()) {
+  if (PrefService *prefs = profile->GetPrefs()) {
     pref_registrar_.Init(prefs);
     base::RepeatingClosure on_theme = base::BindRepeating(
         &AssWebUIMessageHandler::PushThemeUpdate, weak_factory_.GetWeakPtr());
-    for (const char* key :
+    for (const char *key :
          {kPrefThemeInk, kPrefThemeGround, kPrefThemePattern, kPrefThemeShape,
           kPrefThemeDensity, kPrefThemeRadius}) {
       if (prefs->FindPreference(key)) {
@@ -424,7 +565,7 @@ void AssWebUIMessageHandler::OnJavascriptAllowed() {
     base::RepeatingClosure on_start_pref =
         base::BindRepeating(&AssWebUIMessageHandler::PushStartPrefsUpdate,
                             weak_factory_.GetWeakPtr());
-    for (const char* key : {kPrefThemeArtStyle, kPrefThemeArtMotion,
+    for (const char *key : {kPrefThemeArtStyle, kPrefThemeArtMotion,
                             kPrefStartShowClock, kPrefStartShowShortcuts}) {
       if (prefs->FindPreference(key)) {
         pref_registrar_.Add(key, on_start_pref);
@@ -434,30 +575,56 @@ void AssWebUIMessageHandler::OnJavascriptAllowed() {
         [](base::WeakPtr<AssWebUIMessageHandler> self) {
           if (self) {
             self->PushThemeUpdate();
+            self->PushStartPrefsUpdate();
             self->PushSpacesChanged();
           }
         },
         weak_factory_.GetWeakPtr());
-    for (const char* key : {kPrefActiveSpace, kPrefSpacesJson}) {
+    for (const char *key : {kPrefActiveSpace, kPrefSpacesJson}) {
       if (prefs->FindPreference(key)) {
         pref_registrar_.Add(key, on_space_change);
       }
     }
+    RegisterLiveWebUIListener(
+        this, profile,
+        base::BindRepeating(&AssWebUIMessageHandler::PushStartBlend,
+                            weak_factory_.GetWeakPtr()),
+        base::BindRepeating(&AssWebUIMessageHandler::PushStartPrefsUpdate,
+                            weak_factory_.GetWeakPtr()),
+        base::BindRepeating(&AssWebUIMessageHandler::PushSpacesChanged,
+                            weak_factory_.GetWeakPtr()),
+        base::BindRepeating(&AssWebUIMessageHandler::PushThemeUpdate,
+                            weak_factory_.GetWeakPtr()));
     if (allow_settings_writes_) {
       base::RepeatingClosure on_settings =
           base::BindRepeating(&AssWebUIMessageHandler::PushSettingsUpdate,
                               weak_factory_.GetWeakPtr());
-      for (const char* key :
-           {kPrefGeneralStartup, kPrefGeneralCopyCleanUrl,
-            kPrefGeneralCopyMarkdown, kPrefGeneralReaderFont,
-            kPrefGeneralReaderAutoClean, kPrefGeneralDownloadDragAutoclear,
-            kPrefTabsLayout, kPrefTabsCompactHover, kPrefTabsSidebarWidth,
-            kPrefTabsSidebarSide, kPrefTabsAutoArchive, kPrefTabsSplitEdgeDrag,
-            kPrefTabsDuplicateShield, kPrefPrivacyShieldLevel,
-            kPrefPrivacyStripTracking, kPrefPrivacyPrivateStrict,
-            kPrefPerfSleepPolicy, kPrefPerfRamInspector, kPrefAgentScope,
-            kPrefSyncServerUrl, kPrefSyncDeviceName, kPrefSearchEngine,
-            kPrefShortcutSidebar, kPrefShortcutCommandBar, kPrefPeekEnabled}) {
+      for (const char *key : {kPrefGeneralStartup,
+                              kPrefGeneralCopyCleanUrl,
+                              kPrefGeneralCopyMarkdown,
+                              kPrefGeneralReaderFont,
+                              kPrefGeneralReaderAutoClean,
+                              kPrefGeneralDownloadDragAutoclear,
+                              kPrefTabsLayout,
+                              kPrefTabsCompactHover,
+                              kPrefTabsSidebarWidth,
+                              kPrefTabsSidebarSide,
+                              kPrefTabsAutoArchive,
+                              kPrefTabsSplitEdgeDrag,
+                              kPrefTabsDuplicateShield,
+                              kPrefTabsSwipeSensitivity,
+                              kPrefPrivacyShieldLevel,
+                              kPrefPrivacyStripTracking,
+                              kPrefPrivacyPrivateStrict,
+                              kPrefPerfSleepPolicy,
+                              kPrefPerfRamInspector,
+                              kPrefAgentScope,
+                              kPrefSyncServerUrl,
+                              kPrefSyncDeviceName,
+                              kPrefSearchEngine,
+                              kPrefShortcutSidebar,
+                              kPrefShortcutCommandBar,
+                              kPrefPeekEnabled}) {
         if (prefs->FindPreference(key)) {
           pref_registrar_.Add(key, on_settings);
         }
@@ -467,9 +634,10 @@ void AssWebUIMessageHandler::OnJavascriptAllowed() {
 }
 
 void AssWebUIMessageHandler::OnJavascriptDisallowed() {
-  if (content::WebContents* wc =
+  UnregisterLiveWebUIListener(this);
+  if (content::WebContents *wc =
           web_ui() ? web_ui()->GetWebContents() : nullptr) {
-    if (auto* binding = static_cast<ChromeBindingUserData*>(
+    if (auto *binding = static_cast<ChromeBindingUserData *>(
             wc->GetUserData(kChromeBindingUserDataKey))) {
       binding->wheel_phase_cb.Reset();
       binding->library_show_cb.Reset();
@@ -494,49 +662,49 @@ void AssWebUIMessageHandler::OnPendingApprovalChanged() {
 }
 
 void AssWebUIMessageHandler::OnURLVisited(
-    history::HistoryService* history_service,
-    const history::VisitedURLInfo& visited_url_info) {
+    history::HistoryService *history_service,
+    const history::VisitedURLInfo &visited_url_info) {
   PushHistoryChanged();
 }
 
 void AssWebUIMessageHandler::OnHistoryDeletions(
-    history::HistoryService* history_service,
-    const history::DeletionInfo& deletion_info) {
+    history::HistoryService *history_service,
+    const history::DeletionInfo &deletion_info) {
   PushHistoryChanged();
 }
 
 void AssWebUIMessageHandler::HistoryServiceBeingDeleted(
-    history::HistoryService* history_service) {
+    history::HistoryService *history_service) {
   history_observation_.Reset();
 }
 
 void AssWebUIMessageHandler::OnManagerGoingDown(
-    content::DownloadManager* manager) {
+    content::DownloadManager *manager) {
   download_notifier_.reset();
 }
-void AssWebUIMessageHandler::OnDownloadCreated(content::DownloadManager*,
-                                               download::DownloadItem*) {
+void AssWebUIMessageHandler::OnDownloadCreated(content::DownloadManager *,
+                                               download::DownloadItem *) {
   PushDownloadsUpdate();
 }
-void AssWebUIMessageHandler::OnDownloadUpdated(content::DownloadManager*,
-                                               download::DownloadItem*) {
+void AssWebUIMessageHandler::OnDownloadUpdated(content::DownloadManager *,
+                                               download::DownloadItem *) {
   PushDownloadsUpdate();
 }
-void AssWebUIMessageHandler::OnDownloadOpened(content::DownloadManager*,
-                                              download::DownloadItem*) {
+void AssWebUIMessageHandler::OnDownloadOpened(content::DownloadManager *,
+                                              download::DownloadItem *) {
   PushDownloadsUpdate();
 }
-void AssWebUIMessageHandler::OnDownloadRemoved(content::DownloadManager*,
-                                               download::DownloadItem*) {
+void AssWebUIMessageHandler::OnDownloadRemoved(content::DownloadManager *,
+                                               download::DownloadItem *) {
   PushDownloadsUpdate();
 }
 
-bool AssWebUIMessageHandler::IsWelcomeLocked(Profile* profile) const {
+bool AssWebUIMessageHandler::IsWelcomeLocked(Profile *profile) const {
   return welcome_gated_ && profile && profile->GetPrefs() &&
          profile->GetPrefs()->GetBoolean(kPrefWelcomeCompleted);
 }
 
-BrowserWindowInterface* AssWebUIMessageHandler::ResolveOwningBrowser() {
+BrowserWindowInterface *AssWebUIMessageHandler::ResolveOwningBrowser() {
   return ResolveOwningBrowserForWebContents(
       Profile::FromWebUI(web_ui()),
       web_ui() ? web_ui()->GetWebContents() : nullptr);
@@ -546,12 +714,12 @@ void AssWebUIMessageHandler::DismissIfModal() {
   DismissModalIfBound(web_ui() ? web_ui()->GetWebContents() : nullptr);
 }
 
-void AssWebUIMessageHandler::OpenUrlInOwningBrowser(const GURL& target,
+void AssWebUIMessageHandler::OpenUrlInOwningBrowser(const GURL &target,
                                                     bool new_tab) {
-  content::WebContents* modal_wc =
+  content::WebContents *modal_wc =
       web_ui() ? web_ui()->GetWebContents() : nullptr;
-  Profile* profile = Profile::FromWebUI(web_ui());
-  BrowserWindowInterface* b = ResolveOwningBrowser();
+  Profile *profile = Profile::FromWebUI(web_ui());
+  BrowserWindowInterface *b = ResolveOwningBrowser();
   if (!profile || !b) {
     return;
   }
@@ -566,9 +734,9 @@ void AssWebUIMessageHandler::OpenUrlInOwningBrowser(const GURL& target,
     return;
   }
 
-  TabStripModel* model = b->GetTabStripModel();
+  TabStripModel *model = b->GetTabStripModel();
   if (!is_private && model && !new_tab) {
-    if (content::WebContents* active = model->GetActiveWebContents();
+    if (content::WebContents *active = model->GetActiveWebContents();
         active && IsAssBlankStartUrl(active->GetVisibleURL())) {
       MoveOrAssignTabToSpace(b, model->active_index(), active_space, &target,
                              /*switch_space=*/false);
@@ -579,7 +747,7 @@ void AssWebUIMessageHandler::OpenUrlInOwningBrowser(const GURL& target,
 
   bool reuse_blank = false;
   if (!is_private && model && new_tab) {
-    if (content::WebContents* active = model->GetActiveWebContents();
+    if (content::WebContents *active = model->GetActiveWebContents();
         active && IsAssBlankStartUrl(active->GetVisibleURL())) {
       MoveOrAssignTabToSpace(b, model->active_index(), active_space, &target,
                              /*switch_space=*/false);
@@ -587,7 +755,7 @@ void AssWebUIMessageHandler::OpenUrlInOwningBrowser(const GURL& target,
       return;
     }
   } else if (is_private && model) {
-    if (content::WebContents* active = model->GetActiveWebContents();
+    if (content::WebContents *active = model->GetActiveWebContents();
         active && IsAssBlankStartUrl(active->GetVisibleURL())) {
       reuse_blank = true;
     }
@@ -595,26 +763,47 @@ void AssWebUIMessageHandler::OpenUrlInOwningBrowser(const GURL& target,
 
   NavigateParams params(b, target, ui::PAGE_TRANSITION_AUTO_BOOKMARK);
   params.disposition = (new_tab && !reuse_blank)
-                           ? WindowOpenDisposition::NEW_FOREGROUND_TAB
-                           : WindowOpenDisposition::CURRENT_TAB;
+                           ? WindowOpenDisposition::kNewForegroundTab
+                           : WindowOpenDisposition::kCurrentTab;
   Navigate(&params);
   if (!is_private && model) {
-    if (content::WebContents* cur = model->GetActiveWebContents()) {
+    if (content::WebContents *cur = model->GetActiveWebContents()) {
       SetTabSpace(cur, active_space);
     }
   }
   DismissModalIfBound(modal_wc);
 }
 
-void AssWebUIMessageHandler::HandleCloseSelf(const base::ListValue& args) {
-  content::WebContents* wc = web_ui() ? web_ui()->GetWebContents() : nullptr;
-  Profile* profile = Profile::FromWebUI(web_ui());
+void AssWebUIMessageHandler::HandleCloseSelf(const base::ListValue &args) {
+  content::WebContents *wc = web_ui() ? web_ui()->GetWebContents() : nullptr;
+  Profile *profile = Profile::FromWebUI(web_ui());
   if (wc && profile) {
-    if (auto* collection = ProfileBrowserCollection::GetForProfile(profile)) {
-      if (BrowserWindowInterface* b = collection->FindBrowserWithTab(wc)) {
-        if (TabStripModel* model = b->GetTabStripModel()) {
+    if (auto *collection = ProfileBrowserCollection::GetForProfile(profile)) {
+      if (BrowserWindowInterface *b = collection->FindBrowserWithTab(wc)) {
+        if (TabStripModel *model = b->GetTabStripModel()) {
           int idx = model->GetIndexOfWebContents(wc);
           if (idx != TabStripModel::kNoTab) {
+            if (model->count() <= 1) {
+              if (IsAssBlankStartUrl(wc->GetVisibleURL()) &&
+                  !wc->GetController().CanGoBack()) {
+                return;
+              }
+              const std::string space_id = GetOrAssignTabSpace(wc, "personal");
+              NavigateParams params(b, GURL("chrome://newtab/"),
+                                    ui::PAGE_TRANSITION_TYPED);
+              params.disposition = WindowOpenDisposition::kNewForegroundTab;
+              Navigate(&params);
+              if (!profile->IsOffTheRecord()) {
+                if (content::WebContents *created =
+                        model->GetActiveWebContents()) {
+                  SetTabSpace(created, space_id);
+                }
+              }
+              idx = model->GetIndexOfWebContents(wc);
+              if (idx == TabStripModel::kNoTab) {
+                return;
+              }
+            }
             model->CloseWebContentsAt(idx, TabCloseTypes::CLOSE_USER_GESTURE);
             return;
           }
@@ -625,22 +814,22 @@ void AssWebUIMessageHandler::HandleCloseSelf(const base::ListValue& args) {
   DismissModalIfBound(wc);
 }
 
-void AssWebUIMessageHandler::HandleStartNavigate(const base::ListValue& args) {
+void AssWebUIMessageHandler::HandleStartNavigate(const base::ListValue &args) {
   if (args.empty() || !args[0].is_dict()) {
     return;
   }
-  const std::string* raw = args[0].GetDict().FindString("input");
+  const std::string *raw = args[0].GetDict().FindString("input");
   const bool new_tab = args[0].GetDict().FindBool("newTab").value_or(false);
   if (!raw) {
     return;
   }
-  Profile* profile = Profile::FromWebUI(web_ui());
+  Profile *profile = Profile::FromWebUI(web_ui());
   GURL target = ResolveNavigationUrl(*raw, profile);
   if (!target.is_valid()) {
     return;
   }
-  content::WebContents* wc = web_ui() ? web_ui()->GetWebContents() : nullptr;
-  BrowserWindowInterface* b = ResolveOwningBrowser();
+  content::WebContents *wc = web_ui() ? web_ui()->GetWebContents() : nullptr;
+  BrowserWindowInterface *b = ResolveOwningBrowser();
   if (!b) {
     return;
   }
@@ -660,20 +849,20 @@ void AssWebUIMessageHandler::HandleStartNavigate(const base::ListValue& args) {
   }
   NavigateParams params(b, target, ui::PAGE_TRANSITION_TYPED);
   params.source_contents = wc;
-  params.disposition = new_tab ? WindowOpenDisposition::NEW_FOREGROUND_TAB
-                               : WindowOpenDisposition::CURRENT_TAB;
+  params.disposition = new_tab ? WindowOpenDisposition::kNewForegroundTab
+                               : WindowOpenDisposition::kCurrentTab;
   Navigate(&params);
 }
 
-void AssWebUIMessageHandler::HandleStartOpenPage(const base::ListValue& args) {
+void AssWebUIMessageHandler::HandleStartOpenPage(const base::ListValue &args) {
   if (args.empty() || !args[0].is_dict()) {
     return;
   }
-  const std::string* page = args[0].GetDict().FindString("page");
+  const std::string *page = args[0].GetDict().FindString("page");
   if (!page) {
     return;
   }
-  BrowserWindowInterface* b = ResolveOwningBrowser();
+  BrowserWindowInterface *b = ResolveOwningBrowser();
   if (!b) {
     return;
   }
@@ -685,7 +874,7 @@ void AssWebUIMessageHandler::HandleStartOpenPage(const base::ListValue& args) {
 }
 
 void AssWebUIMessageHandler::HandleStartActivateTab(
-    const base::ListValue& args) {
+    const base::ListValue &args) {
   if (args.empty() || !args[0].is_dict()) {
     return;
   }
@@ -693,27 +882,27 @@ void AssWebUIMessageHandler::HandleStartActivateTab(
   if (!idx || *idx < 0) {
     return;
   }
-  BrowserWindowInterface* b = ResolveOwningBrowser();
+  BrowserWindowInterface *b = ResolveOwningBrowser();
   if (b && b->GetTabStripModel() && *idx < b->GetTabStripModel()->count()) {
     b->GetTabStripModel()->ActivateTabAt(*idx);
   }
 }
 
 void AssWebUIMessageHandler::HandleStartSelectSpace(
-    const base::ListValue& args) {
+    const base::ListValue &args) {
   if (args.empty() || !args[0].is_dict()) {
     return;
   }
-  const std::string* id = args[0].GetDict().FindString("id");
+  const std::string *id = args[0].GetDict().FindString("id");
   if (!id) {
     return;
   }
-  if (BrowserWindowInterface* b = ResolveOwningBrowser()) {
+  if (BrowserWindowInterface *b = ResolveOwningBrowser()) {
     SwitchBrowserToSpace(b, *id);
   }
 }
 
-void AssWebUIMessageHandler::HandleStartQuery(const base::ListValue& args) {
+void AssWebUIMessageHandler::HandleStartQuery(const base::ListValue &args) {
   if (args.empty() || !args[0].is_string()) {
     return;
   }
@@ -721,12 +910,12 @@ void AssWebUIMessageHandler::HandleStartQuery(const base::ListValue& args) {
   const std::string callback_id = args[0].GetString();
   std::string raw_query;
   if (args.size() >= 2 && args[1].is_dict()) {
-    if (const std::string* q = args[1].GetDict().FindString("query")) {
+    if (const std::string *q = args[1].GetDict().FindString("query")) {
       raw_query = std::string(base::TrimWhitespaceASCII(*q, base::TRIM_ALL));
     }
   }
-  Profile* profile = Profile::FromWebUI(web_ui());
-  const PrefService* prefs = profile ? profile->GetPrefs() : nullptr;
+  Profile *profile = Profile::FromWebUI(web_ui());
+  const PrefService *prefs = profile ? profile->GetPrefs() : nullptr;
   const bool is_private = profile && profile->IsOffTheRecord();
   const std::string active_space =
       (!is_private && prefs)
@@ -743,7 +932,7 @@ void AssWebUIMessageHandler::HandleStartQuery(const base::ListValue& args) {
     engine = "google";
   }
 
-  history::HistoryService* hs =
+  history::HistoryService *hs =
       (profile && !is_private)
           ? HistoryServiceFactory::GetForProfile(
                 profile, ServiceAccessType::EXPLICIT_ACCESS)
@@ -751,13 +940,13 @@ void AssWebUIMessageHandler::HandleStartQuery(const base::ListValue& args) {
   if (!hs) {
     base::DictValue out = BuildRankedQueryPayload(
         raw_query, active_space, std::move(candidates), nullptr, 6, 8, 4);
-    if (const base::ListValue* tabs = out.FindList("openTabs")) {
+    if (const base::ListValue *tabs = out.FindList("openTabs")) {
       out.Set("tabs", tabs->Clone());
     }
     out.Set("engine", engine);
     out.Set("searchEngine", engine);
-    out.Set("spaces",
-            is_private ? base::ListValue() : LoadSpacesList(prefs));
+    out.Set("spaces", is_private ? base::ListValue()
+                                 : LoadSpacesListWithoutPhotos(prefs));
     out.Set("activeSpaceId", active_space);
     out.Set("isPrivate", is_private);
     ResolveJavascriptCallback(base::Value(callback_id),
@@ -778,110 +967,123 @@ void AssWebUIMessageHandler::HandleStartQuery(const base::ListValue& args) {
 }
 
 void AssWebUIMessageHandler::OnStartQueryHistoryDone(
-    std::string callback_id,
-    std::string raw_query,
-    std::string active_space,
-    std::string engine,
-    std::vector<AssSearchCandidate> candidates,
+    std::string callback_id, std::string raw_query, std::string active_space,
+    std::string engine, std::vector<AssSearchCandidate> candidates,
     history::QueryResults results) {
   if (!IsJavascriptAllowed()) {
     return;
   }
-  Profile* profile = Profile::FromWebUI(web_ui());
-  const PrefService* prefs = profile ? profile->GetPrefs() : nullptr;
+  Profile *profile = Profile::FromWebUI(web_ui());
+  const PrefService *prefs = profile ? profile->GetPrefs() : nullptr;
   base::DictValue out = BuildRankedQueryPayload(
       raw_query, active_space, std::move(candidates), &results, 6, 8, 4);
-  if (const base::ListValue* tabs = out.FindList("openTabs")) {
+  if (const base::ListValue *tabs = out.FindList("openTabs")) {
     out.Set("tabs", tabs->Clone());
   }
   out.Set("engine", engine);
   out.Set("searchEngine", engine);
-  out.Set("spaces", LoadSpacesList(prefs));
+  out.Set("spaces", LoadSpacesListWithoutPhotos(prefs));
   out.Set("activeSpaceId", active_space);
   out.Set("isPrivate", profile && profile->IsOffTheRecord());
   ResolveJavascriptCallback(base::Value(callback_id),
                             base::Value(std::move(out)));
 }
 
-void AssWebUIMessageHandler::HandleGetStartPrefs(const base::ListValue& args) {
+void AssWebUIMessageHandler::HandleGetStartPrefs(const base::ListValue &args) {
   if (args.empty() || !args[0].is_string()) {
     return;
   }
   AllowJavascript();
-  Profile* profile = Profile::FromWebUI(web_ui());
-  const PrefService* prefs = profile ? profile->GetPrefs() : nullptr;
+  Profile *profile = Profile::FromWebUI(web_ui());
+  const PrefService *prefs = profile ? profile->GetPrefs() : nullptr;
+  const std::string active_space =
+      (prefs && profile && !profile->IsOffTheRecord())
+          ? NormalizeSpaceId(prefs->GetString(kPrefActiveSpace))
+          : "personal";
+  // { photo: true } asks for the kept photo whatever the art is: the Theme
+  // page makes the dots from it.
+  const bool with_photo =
+      args.size() > 1 && args[1].is_dict() &&
+      args[1].GetDict().FindBool("photo").value_or(false);
+  base::DictValue art = ResolveSpaceStartArt(prefs, active_space);
   base::DictValue out;
-  std::string art_style = prefs ? prefs->GetString(kPrefThemeArtStyle) : "mark";
-  if (!IsSupportedArtStyle(art_style)) {
-    art_style = "mark";
-  }
-  std::string art_motion =
-      prefs ? prefs->GetString(kPrefThemeArtMotion) : "gentle";
-  if (!IsSupportedArtMotion(art_motion)) {
-    art_motion = "gentle";
-  }
-  out.Set("art_style", art_style);
-  out.Set("art_motion", art_motion);
-  out.Set("show_clock",
-          prefs ? prefs->GetBoolean(kPrefStartShowClock) : false);
+  out.Set("space_id", active_space);
+  SetStartArtFields(art, with_photo, &out);
+  out.Set("show_clock", prefs ? prefs->GetBoolean(kPrefStartShowClock) : false);
   out.Set("show_shortcuts",
           prefs ? prefs->GetBoolean(kPrefStartShowShortcuts) : true);
   ResolveJavascriptCallback(args[0], base::Value(std::move(out)));
 }
 
-void AssWebUIMessageHandler::HandleSetArtPrefs(const base::ListValue& args) {
+void AssWebUIMessageHandler::HandleSetArtPrefs(const base::ListValue &args) {
   if (args.size() < 2 || !args[0].is_string() || !args[1].is_dict()) {
     return;
   }
   AllowJavascript();
-  Profile* profile = Profile::FromWebUI(web_ui());
-  if (!profile || !profile->GetPrefs() || !allow_theme_writes_) {
+  Profile *profile = Profile::FromWebUI(web_ui());
+  if (!profile || !profile->GetPrefs() || !allow_theme_writes_ ||
+      IsWelcomeLocked(profile)) {
     RejectJavascriptCallback(args[0], base::Value("not permitted"));
     return;
   }
-  PrefService* prefs = profile->GetPrefs();
-  const base::DictValue& d = args[1].GetDict();
-  if (const std::string* s = d.FindString("art_style");
-      s && IsSupportedArtStyle(*s)) {
-    prefs->SetString(kPrefThemeArtStyle, *s);
+  PrefService *prefs = profile->GetPrefs();
+  const base::DictValue &d = args[1].GetDict();
+  const std::string *target_sp = d.FindString("spaceId");
+  std::string space_id =
+      (target_sp && !target_sp->empty())
+          ? NormalizeSpaceId(*target_sp)
+          : NormalizeSpaceId(prefs->GetString(kPrefActiveSpace));
+
+  // The photo goes in first: UpdateSpaceStartArt does not carry it, and a
+  // style that needs a photo is refused while none is kept.
+  if (const base::Value *photo = d.Find("image_data_url")) {
+    if (photo->is_none()) {
+      StoreSpaceStartPhoto(prefs, space_id, nullptr);
+    } else if (photo->is_string() &&
+               IsValidStartPhotoDataUrl(photo->GetString())) {
+      StoreSpaceStartPhoto(prefs, space_id, &photo->GetString());
+    } else {
+      RejectJavascriptCallback(args[0], base::Value("invalid image"));
+      return;
+    }
   }
-  if (const std::string* m = d.FindString("art_motion");
-      m && IsSupportedArtMotion(*m)) {
-    prefs->SetString(kPrefThemeArtMotion, *m);
-  }
+  UpdateSpaceStartArt(prefs, space_id, d);
   if (std::optional<bool> c = d.FindBool("show_clock")) {
     prefs->SetBoolean(kPrefStartShowClock, *c);
   }
   if (std::optional<bool> sc = d.FindBool("show_shortcuts")) {
     prefs->SetBoolean(kPrefStartShowShortcuts, *sc);
   }
+  NotifyStartPrefsChanged(profile);
+  NotifySpacesChanged(profile);
+
+  base::DictValue art = ResolveSpaceStartArt(prefs, space_id);
   base::DictValue out;
-  out.Set("art_style", prefs->GetString(kPrefThemeArtStyle));
-  out.Set("art_motion", prefs->GetString(kPrefThemeArtMotion));
+  out.Set("space_id", space_id);
+  SetStartArtFields(art, false, &out);
   out.Set("show_clock", prefs->GetBoolean(kPrefStartShowClock));
   out.Set("show_shortcuts", prefs->GetBoolean(kPrefStartShowShortcuts));
   ResolveJavascriptCallback(args[0], base::Value(std::move(out)));
 }
 
-void AssWebUIMessageHandler::HandleGetTheme(const base::ListValue& args) {
+void AssWebUIMessageHandler::HandleGetTheme(const base::ListValue &args) {
   if (args.empty() || !args[0].is_string()) {
     return;
   }
   AllowJavascript();
-  Profile* profile = Profile::FromWebUI(web_ui());
+  Profile *profile = Profile::FromWebUI(web_ui());
   ResolveJavascriptCallback(
       args[0], base::Value(AssThemeConfig::FromProfile(profile).ToDict()));
 }
 
-void AssWebUIMessageHandler::HandleSetTheme(const base::ListValue& args) {
+void AssWebUIMessageHandler::HandleSetTheme(const base::ListValue &args) {
   if (args.size() < 2 || !args[0].is_string() || !args[1].is_dict()) {
     return;
   }
   AllowJavascript();
-  Profile* profile = Profile::FromWebUI(web_ui());
+  Profile *profile = Profile::FromWebUI(web_ui());
   if (!allow_theme_writes_ || IsWelcomeLocked(profile)) {
-    RejectJavascriptCallback(args[0],
-                             base::Value("welcome already completed"));
+    RejectJavascriptCallback(args[0], base::Value("welcome already completed"));
     return;
   }
   std::optional<AssThemeConfig> parsed =
@@ -891,7 +1093,7 @@ void AssWebUIMessageHandler::HandleSetTheme(const base::ListValue& args) {
         args[0], base::Value("the theme was refused; nothing was changed"));
     return;
   }
-  if (PrefService* prefs = profile ? profile->GetPrefs() : nullptr) {
+  if (PrefService *prefs = profile ? profile->GetPrefs() : nullptr) {
     UpdateActiveSpaceThemeColors(prefs, parsed->ink_hex, parsed->ground_hex);
     prefs->SetString(kPrefThemePattern, parsed->pattern);
     prefs->SetString(kPrefThemeShape, parsed->shape);
@@ -899,66 +1101,72 @@ void AssWebUIMessageHandler::HandleSetTheme(const base::ListValue& args) {
     prefs->SetInteger(kPrefThemeRadius, parsed->radius);
   }
   AssWebUIController::SyncThemeService(profile, *parsed);
+  NotifySpacesChanged(profile);
   ResolveJavascriptCallback(args[0], base::Value(parsed->ToDict()));
 }
 
-void AssWebUIMessageHandler::HandleResetTheme(const base::ListValue& args) {
+void AssWebUIMessageHandler::HandleResetTheme(const base::ListValue &args) {
   if (args.empty() || !args[0].is_string()) {
     return;
   }
   AllowJavascript();
-  Profile* profile = Profile::FromWebUI(web_ui());
+  Profile *profile = Profile::FromWebUI(web_ui());
   if (!allow_theme_writes_ || IsWelcomeLocked(profile)) {
-    RejectJavascriptCallback(args[0],
-                             base::Value("welcome already completed"));
+    RejectJavascriptCallback(args[0], base::Value("welcome already completed"));
     return;
   }
   AssThemeConfig def = AssThemeConfig::Default();
-  if (PrefService* prefs = profile ? profile->GetPrefs() : nullptr) {
+  if (PrefService *prefs = profile ? profile->GetPrefs() : nullptr) {
     UpdateActiveSpaceThemeColors(prefs, std::nullopt, std::nullopt);
-    def.WriteToProfile(profile);
+    prefs->SetString(kPrefThemeInk, std::string());
+    prefs->SetString(kPrefThemeGround, std::string());
+    prefs->SetString(kPrefThemePattern, def.pattern);
+    prefs->SetString(kPrefThemeShape, def.shape);
+    prefs->SetInteger(kPrefThemeDensity, def.density);
+    prefs->SetInteger(kPrefThemeRadius, def.radius);
   }
-  AssWebUIController::SyncThemeService(profile, def);
-  ResolveJavascriptCallback(args[0], base::Value(def.ToDict()));
+  const AssThemeConfig synced = AssThemeConfig::FromProfile(profile);
+  AssWebUIController::SyncThemeService(profile, synced);
+  NotifySpacesChanged(profile);
+  ResolveJavascriptCallback(args[0], base::Value(synced.ToDict()));
 }
 
-void AssWebUIMessageHandler::HandleGetSettings(const base::ListValue& args) {
+void AssWebUIMessageHandler::HandleGetSettings(const base::ListValue &args) {
   if (args.empty() || !args[0].is_string()) {
     return;
   }
   AllowJavascript();
-  Profile* profile = Profile::FromWebUI(web_ui());
+  Profile *profile = Profile::FromWebUI(web_ui());
   ResolveJavascriptCallback(args[0],
                             base::Value(BuildSettingsSnapshot(profile)));
 }
 
-void AssWebUIMessageHandler::HandleSetSettings(const base::ListValue& args) {
+void AssWebUIMessageHandler::HandleSetSettings(const base::ListValue &args) {
   if (args.size() < 2 || !args[0].is_string() || !args[1].is_dict()) {
     return;
   }
   AllowJavascript();
-  Profile* profile = Profile::FromWebUI(web_ui());
-  PrefService* prefs = profile ? profile->GetPrefs() : nullptr;
+  Profile *profile = Profile::FromWebUI(web_ui());
+  PrefService *prefs = profile ? profile->GetPrefs() : nullptr;
   if (!prefs) {
     RejectJavascriptCallback(args[0], base::Value("profile unavailable"));
     return;
   }
   if (!(allow_settings_writes_ || allow_agent_writes_) ||
       IsWelcomeLocked(profile)) {
-    RejectJavascriptCallback(args[0],
-                             base::Value("welcome already completed"));
+    RejectJavascriptCallback(args[0], base::Value("welcome already completed"));
     return;
   }
 
-  const base::DictValue& patch = args[1].GetDict();
+  const base::DictValue &patch = args[1].GetDict();
   if (allow_agent_writes_) {
     if (std::optional<bool> enabled = patch.FindBool("agent_enabled")) {
-      if (auto* agent_service =
+      if (auto *agent_service =
               ass_agent::AssAgentServiceFactory::GetForProfile(profile)) {
         agent_service->SetEnabled(*enabled);
       }
     }
-    if (const std::string* scope = patch.FindString("agent_scope")) {
+    if (const std::string *scope = patch.FindString("agent_scope")) {
       if (!IsSupportedAgentScope(*scope)) {
         RejectJavascriptCallback(args[0], base::Value("invalid agent scope"));
         return;
@@ -967,7 +1175,7 @@ void AssWebUIMessageHandler::HandleSetSettings(const base::ListValue& args) {
     }
   }
   if (allow_settings_writes_) {
-    if (const std::string* startup = patch.FindString("startup_behavior")) {
+    if (const std::string *startup = patch.FindString("startup_behavior")) {
       if (!IsSupportedStartupBehavior(*startup)) {
         RejectJavascriptCallback(args[0],
                                  base::Value("invalid startup behavior"));
@@ -981,7 +1189,7 @@ void AssWebUIMessageHandler::HandleSetSettings(const base::ListValue& args) {
     if (std::optional<bool> v = patch.FindBool("copy_markdown")) {
       prefs->SetBoolean(kPrefGeneralCopyMarkdown, *v);
     }
-    if (const std::string* font = patch.FindString("reader_font")) {
+    if (const std::string *font = patch.FindString("reader_font")) {
       if (!IsSupportedReaderFont(*font)) {
         RejectJavascriptCallback(args[0], base::Value("invalid reader font"));
         return;
@@ -994,7 +1202,7 @@ void AssWebUIMessageHandler::HandleSetSettings(const base::ListValue& args) {
     if (std::optional<bool> v = patch.FindBool("download_drag_autoclear")) {
       prefs->SetBoolean(kPrefGeneralDownloadDragAutoclear, *v);
     }
-    if (const std::string* layout = patch.FindString("tab_layout")) {
+    if (const std::string *layout = patch.FindString("tab_layout")) {
       if (!IsSupportedTabLayout(*layout)) {
         RejectJavascriptCallback(args[0], base::Value("invalid tab layout"));
         return;
@@ -1007,20 +1215,19 @@ void AssWebUIMessageHandler::HandleSetSettings(const base::ListValue& args) {
     if (std::optional<int> w = patch.FindInt("sidebar_width")) {
       prefs->SetInteger(kPrefTabsSidebarWidth, std::clamp(*w, 200, 400));
     }
-    if (const std::string* side = patch.FindString("sidebar_side")) {
+    if (const std::string *side = patch.FindString("sidebar_side")) {
       if (!IsSupportedSidebarSide(*side)) {
         RejectJavascriptCallback(args[0], base::Value("invalid sidebar side"));
         return;
       }
       prefs->SetString(kPrefTabsSidebarSide, *side);
     }
-    if (const std::string* art = patch.FindString("art_style");
-        art && IsSupportedArtStyle(*art)) {
-      prefs->SetString(kPrefThemeArtStyle, *art);
-    }
-    if (const std::string* mot = patch.FindString("art_motion");
-        mot && IsSupportedArtMotion(*mot)) {
-      prefs->SetString(kPrefThemeArtMotion, *mot);
+    if (patch.FindString("art_style") || patch.FindString("art_motion")) {
+      const std::string active_sp =
+          NormalizeSpaceId(prefs->GetString(kPrefActiveSpace));
+      UpdateSpaceStartArt(prefs, active_sp, patch);
+      NotifyStartPrefsChanged(profile);
+      NotifySpacesChanged(profile);
     }
     if (std::optional<bool> v = patch.FindBool("start_show_clock")) {
       prefs->SetBoolean(kPrefStartShowClock, *v);
@@ -1028,7 +1235,7 @@ void AssWebUIMessageHandler::HandleSetSettings(const base::ListValue& args) {
     if (std::optional<bool> v = patch.FindBool("start_show_shortcuts")) {
       prefs->SetBoolean(kPrefStartShowShortcuts, *v);
     }
-    if (const std::string* archive = patch.FindString("auto_archive")) {
+    if (const std::string *archive = patch.FindString("auto_archive")) {
       if (!IsSupportedAutoArchive(*archive)) {
         RejectJavascriptCallback(args[0], base::Value("invalid auto archive"));
         return;
@@ -1041,7 +1248,10 @@ void AssWebUIMessageHandler::HandleSetSettings(const base::ListValue& args) {
     if (std::optional<bool> v = patch.FindBool("duplicate_shield")) {
       prefs->SetBoolean(kPrefTabsDuplicateShield, *v);
     }
-    if (const std::string* shield = patch.FindString("shield_level")) {
+    if (std::optional<double> s = patch.FindDouble("swipe_sensitivity")) {
+      prefs->SetDouble(kPrefTabsSwipeSensitivity, std::clamp(*s, 0.45, 1.50));
+    }
+    if (const std::string *shield = patch.FindString("shield_level")) {
       if (!IsSupportedShieldLevel(*shield)) {
         RejectJavascriptCallback(args[0], base::Value("invalid shield level"));
         return;
@@ -1054,7 +1264,64 @@ void AssWebUIMessageHandler::HandleSetSettings(const base::ListValue& args) {
     if (std::optional<bool> v = patch.FindBool("private_strict_shield")) {
       prefs->SetBoolean(kPrefPrivacyPrivateStrict, *v);
     }
-    if (const std::string* policy = patch.FindString("sleep_policy")) {
+    if (std::optional<bool> v = patch.FindBool("strict_pq_mode")) {
+      prefs->SetBoolean(kPrefPrivacyStrictPqMode, *v);
+    }
+    if (const std::string *host = patch.FindString("strict_pq_allowlist_remove")) {
+      RemoveHostFromStrictPqAllowlist(prefs, *host);
+    }
+    if (std::optional<bool> v = patch.FindBool("strict_pq_allowlist_clear");
+        v && *v) {
+      prefs->SetList(kPrefPrivacyStrictPqAllowlist, base::ListValue());
+    }
+    if (std::optional<bool> v = patch.FindBool("pq_cnsa2_enabled")) {
+      prefs->SetBoolean(kPrefPrivacyCnsa2Enabled, *v);
+      prefs->SetString(prefs::kPreferSlowKexAlgorithms, *v ? "cnsa2" : "");
+      prefs->SetString(prefs::kPreferSlowCiphers, *v ? "cnsa" : "");
+    }
+    if (const std::string *dns_mode = patch.FindString("secure_dns_mode")) {
+      if (!IsSupportedSecureDnsMode(*dns_mode)) {
+        RejectJavascriptCallback(args[0], base::Value("invalid secure DNS mode"));
+        return;
+      }
+      if (PrefService *local_state =
+              g_browser_process ? g_browser_process->local_state() : nullptr) {
+        if (*dns_mode == "secure") {
+          const std::string *tpl_patch =
+              patch.FindString("secure_dns_templates");
+          std::string effective_tpl =
+              tpl_patch
+                  ? std::string(
+                        base::TrimWhitespaceASCII(*tpl_patch, base::TRIM_ALL))
+                  : local_state->GetString(prefs::kDnsOverHttpsTemplates);
+          if (effective_tpl.empty()) {
+            effective_tpl = "https://cloudflare-dns.com/dns-query";
+            local_state->SetString(prefs::kDnsOverHttpsTemplates,
+                                   effective_tpl);
+          } else if (!net::DnsOverHttpsConfig::FromString(effective_tpl)
+                          .has_value()) {
+            RejectJavascriptCallback(args[0],
+                                     base::Value("invalid DoH template URL"));
+            return;
+          }
+        }
+        local_state->SetString(prefs::kDnsOverHttpsMode, *dns_mode);
+      }
+    }
+    if (const std::string *dns_tpl = patch.FindString("secure_dns_templates")) {
+      std::string trimmed(base::TrimWhitespaceASCII(*dns_tpl, base::TRIM_ALL));
+      if (!trimmed.empty() &&
+          !net::DnsOverHttpsConfig::FromString(trimmed).has_value()) {
+        RejectJavascriptCallback(args[0],
+                                 base::Value("invalid DoH template URL"));
+        return;
+      }
+      if (PrefService *local_state =
+              g_browser_process ? g_browser_process->local_state() : nullptr) {
+        local_state->SetString(prefs::kDnsOverHttpsTemplates, trimmed);
+      }
+    }
+    if (const std::string *policy = patch.FindString("sleep_policy")) {
       if (!IsSupportedSleepPolicy(*policy)) {
         RejectJavascriptCallback(args[0], base::Value("invalid sleep policy"));
         return;
@@ -1064,7 +1331,7 @@ void AssWebUIMessageHandler::HandleSetSettings(const base::ListValue& args) {
     if (std::optional<bool> v = patch.FindBool("ram_inspector")) {
       prefs->SetBoolean(kPrefPerfRamInspector, *v);
     }
-    if (const std::string* server_url = patch.FindString("sync_server_url")) {
+    if (const std::string *server_url = patch.FindString("sync_server_url")) {
       std::string canonical_url;
       if (!server_url->empty() &&
           !ValidateSyncServerUrl(*server_url, &canonical_url)) {
@@ -1075,13 +1342,13 @@ void AssWebUIMessageHandler::HandleSetSettings(const base::ListValue& args) {
       }
       prefs->SetString(kPrefSyncServerUrl, canonical_url);
     }
-    if (const std::string* device = patch.FindString("sync_device_name")) {
+    if (const std::string *device = patch.FindString("sync_device_name")) {
       std::string trimmed(base::TrimWhitespaceASCII(*device, base::TRIM_ALL));
       if (!trimmed.empty() && trimmed.size() <= 64) {
         prefs->SetString(kPrefSyncDeviceName, trimmed);
       }
     }
-    if (const std::string* engine = patch.FindString("search_engine")) {
+    if (const std::string *engine = patch.FindString("search_engine")) {
       if (!IsSupportedSearchEngine(*engine)) {
         RejectJavascriptCallback(args[0], base::Value("invalid search engine"));
         return;
@@ -1102,15 +1369,214 @@ void AssWebUIMessageHandler::HandleSetSettings(const base::ListValue& args) {
                             base::Value(BuildSettingsSnapshot(profile)));
 }
 
-void AssWebUIMessageHandler::HandleStopAllAgents(const base::ListValue& args) {
+void AssWebUIMessageHandler::HandleSyncNow(const base::ListValue &args) {
   if (args.empty() || !args[0].is_string()) {
     return;
   }
   AllowJavascript();
-  Profile* profile = Profile::FromWebUI(web_ui());
-  if (auto* agent_service =
+  Profile *profile = Profile::FromWebUI(web_ui());
+  if (!profile || !allow_settings_writes_) {
+    RejectJavascriptCallback(args[0], base::Value("sync not permitted"));
+    return;
+  }
+  std::string passphrase;
+  std::string bearer_token;
+  if (args.size() >= 2 && args[1].is_dict()) {
+    const base::DictValue &req = args[1].GetDict();
+    if (const std::string *pw = req.FindString("passphrase")) {
+      passphrase = *pw;
+    }
+    if (const std::string *tok = req.FindString("bearer_token")) {
+      bearer_token = *tok;
+    }
+  }
+  RunBrowserSyncNow(
+      profile, std::move(passphrase), std::move(bearer_token),
+      base::BindOnce(&AssWebUIMessageHandler::OnSyncNowDone,
+                     weak_factory_.GetWeakPtr(), args[0].GetString()));
+}
+
+void AssWebUIMessageHandler::OnSyncNowDone(std::string callback_id,
+                                           base::DictValue result) {
+  if (!IsJavascriptAllowed()) {
+    return;
+  }
+  if (result.FindBool("ok").value_or(false)) {
+    ResolveJavascriptCallback(base::Value(callback_id),
+                              base::Value(std::move(result)));
+  } else {
+    const std::string *err = result.FindString("error");
+    RejectJavascriptCallback(base::Value(callback_id),
+                             base::Value(err ? *err : "sync failed"));
+  }
+}
+
+void AssWebUIMessageHandler::HandleSyncCreateLocalPair(
+    const base::ListValue &args) {
+  if (args.empty() || !args[0].is_string()) {
+    return;
+  }
+  AllowJavascript();
+  Profile *profile = Profile::FromWebUI(web_ui());
+  if (!profile || !allow_settings_writes_) {
+    RejectJavascriptCallback(args[0], base::Value("pairing not permitted"));
+    return;
+  }
+  std::string token;
+  if (args.size() >= 2 && args[1].is_dict()) {
+    if (const std::string *t = args[1].GetDict().FindString("bearer_token")) {
+      token = *t;
+    }
+  }
+  base::DictValue res = CreateLocalSyncPairing(profile, token);
+  if (res.FindBool("ok").value_or(false)) {
+    ResolveJavascriptCallback(args[0], base::Value(std::move(res)));
+  } else {
+    const std::string *err = res.FindString("error");
+    RejectJavascriptCallback(args[0],
+                             base::Value(err ? *err : "pairing failed"));
+  }
+}
+
+void AssWebUIMessageHandler::HandleSyncImportLocalPair(
+    const base::ListValue &args) {
+  if (args.size() < 2 || !args[0].is_string() || !args[1].is_dict()) {
+    return;
+  }
+  AllowJavascript();
+  Profile *profile = Profile::FromWebUI(web_ui());
+  if (!profile || !allow_settings_writes_) {
+    RejectJavascriptCallback(args[0], base::Value("pairing not permitted"));
+    return;
+  }
+  const std::string *uri = args[1].GetDict().FindString("uri");
+  if (!uri || uri->empty()) {
+    RejectJavascriptCallback(args[0], base::Value("enter a pairing URI"));
+    return;
+  }
+  base::DictValue res = ImportLocalSyncPairing(profile, *uri);
+  if (res.FindBool("ok").value_or(false)) {
+    res.Set("settings", BuildSettingsSnapshot(profile));
+    ResolveJavascriptCallback(args[0], base::Value(std::move(res)));
+  } else {
+    const std::string *err = res.FindString("error");
+    RejectJavascriptCallback(args[0],
+                             base::Value(err ? *err : "pairing import failed"));
+  }
+}
+
+void AssWebUIMessageHandler::HandleSyncPqPairStart(
+    const base::ListValue &args) {
+  if (args.empty() || !args[0].is_string()) {
+    return;
+  }
+  AllowJavascript();
+  Profile *profile = Profile::FromWebUI(web_ui());
+  if (!profile || !allow_settings_writes_) {
+    RejectJavascriptCallback(args[0], base::Value("pairing not permitted"));
+    return;
+  }
+  base::DictValue res = StartRemotePqSyncPairing(profile);
+  if (res.FindBool("ok").value_or(false)) {
+    ResolveJavascriptCallback(args[0], base::Value(std::move(res)));
+  } else {
+    const std::string *err = res.FindString("error");
+    RejectJavascriptCallback(args[0],
+                             base::Value(err ? *err : "PQ pairing start failed"));
+  }
+}
+
+void AssWebUIMessageHandler::HandleSyncPqPairRespond(
+    const base::ListValue &args) {
+  if (args.size() < 2 || !args[0].is_string() || !args[1].is_dict()) {
+    return;
+  }
+  AllowJavascript();
+  Profile *profile = Profile::FromWebUI(web_ui());
+  if (!profile || !allow_settings_writes_) {
+    RejectJavascriptCallback(args[0], base::Value("pairing not permitted"));
+    return;
+  }
+  const base::DictValue &req = args[1].GetDict();
+  const std::string *req_b64 = req.FindString("request_b64");
+  const std::string *pin = req.FindString("pin");
+  const std::string *tok = req.FindString("bearer_token");
+  base::DictValue res = RespondRemotePqSyncPairing(
+      profile, req_b64 ? *req_b64 : "", pin ? *pin : "", tok ? *tok : "");
+  if (res.FindBool("ok").value_or(false)) {
+    ResolveJavascriptCallback(args[0], base::Value(std::move(res)));
+  } else {
+    const std::string *err = res.FindString("error");
+    RejectJavascriptCallback(
+        args[0], base::Value(err ? *err : "PQ pairing response failed"));
+  }
+}
+
+void AssWebUIMessageHandler::HandleSyncPqPairFinish(
+    const base::ListValue &args) {
+  if (args.size() < 2 || !args[0].is_string() || !args[1].is_dict()) {
+    return;
+  }
+  AllowJavascript();
+  Profile *profile = Profile::FromWebUI(web_ui());
+  if (!profile || !allow_settings_writes_) {
+    RejectJavascriptCallback(args[0], base::Value("pairing not permitted"));
+    return;
+  }
+  const base::DictValue &req = args[1].GetDict();
+  const std::string *resp_b64 = req.FindString("response_b64");
+  const std::string *pin = req.FindString("pin");
+  base::DictValue res = FinishRemotePqSyncPairing(
+      profile, resp_b64 ? *resp_b64 : "", pin ? *pin : "");
+  if (res.FindBool("ok").value_or(false)) {
+    res.Set("settings", BuildSettingsSnapshot(profile));
+    ResolveJavascriptCallback(args[0], base::Value(std::move(res)));
+  } else {
+    const std::string *err = res.FindString("error");
+    RejectJavascriptCallback(
+        args[0], base::Value(err ? *err : "PQ pairing finish failed"));
+  }
+}
+
+void AssWebUIMessageHandler::HandleUpdaterCheck(const base::ListValue &args) {
+  if (args.empty() || !args[0].is_string()) {
+    return;
+  }
+  AllowJavascript();
+  Profile *profile = Profile::FromWebUI(web_ui());
+  if (!profile || !allow_settings_writes_) {
+    RejectJavascriptCallback(args[0],
+                             base::Value("update check not permitted"));
+    return;
+  }
+  CheckForDualPqUpdates(
+      profile,
+      base::BindOnce(&AssWebUIMessageHandler::OnUpdaterCheckDone,
+                     weak_factory_.GetWeakPtr(), args[0].GetString()));
+}
+
+void AssWebUIMessageHandler::OnUpdaterCheckDone(std::string callback_id,
+                                                base::DictValue result) {
+  if (!IsJavascriptAllowed()) {
+    return;
+  }
+  Profile *profile = Profile::FromWebUI(web_ui());
+  if (profile) {
+    result.Set("settings", BuildSettingsSnapshot(profile));
+  }
+  ResolveJavascriptCallback(base::Value(callback_id),
+                            base::Value(std::move(result)));
+}
+
+void AssWebUIMessageHandler::HandleStopAllAgents(const base::ListValue &args) {
+  if (args.empty() || !args[0].is_string()) {
+    return;
+  }
+  AllowJavascript();
+  Profile *profile = Profile::FromWebUI(web_ui());
+  if (auto *agent_service =
           ass_agent::AssAgentServiceFactory::GetForProfile(profile)) {
-    for (const auto& conn : agent_service->ListConnections()) {
+    for (const auto &conn : agent_service->ListConnections()) {
       agent_service->StopAgent(conn.agent_id);
     }
   }
@@ -1119,21 +1585,21 @@ void AssWebUIMessageHandler::HandleStopAllAgents(const base::ListValue& args) {
 }
 
 void AssWebUIMessageHandler::HandleGetAgentAuditLog(
-    const base::ListValue& args) {
+    const base::ListValue &args) {
   if (args.empty() || !args[0].is_string()) {
     return;
   }
   AllowJavascript();
-  Profile* profile = Profile::FromWebUI(web_ui());
+  Profile *profile = Profile::FromWebUI(web_ui());
   ResolveJavascriptCallback(args[0], base::Value(ReadAgentAuditTail(profile)));
 }
 
-void AssWebUIMessageHandler::HandleExportBundle(const base::ListValue& args) {
+void AssWebUIMessageHandler::HandleExportBundle(const base::ListValue &args) {
   if (args.empty() || !args[0].is_string()) {
     return;
   }
   AllowJavascript();
-  Profile* profile = Profile::FromWebUI(web_ui());
+  Profile *profile = Profile::FromWebUI(web_ui());
   if (!allow_settings_writes_ || !profile) {
     RejectJavascriptCallback(args[0], base::Value("export not permitted"));
     return;
@@ -1141,17 +1607,18 @@ void AssWebUIMessageHandler::HandleExportBundle(const base::ListValue& args) {
 
   base::DictValue bundle;
   bundle.Set("format", 1);
-  bundle.Set("exported_ms",
-             static_cast<double>(
-                 base::Time::Now().InMillisecondsSinceUnixEpoch()));
+  bundle.Set(
+      "exported_ms",
+      static_cast<double>(base::Time::Now().InMillisecondsSinceUnixEpoch()));
 
   base::ListValue bm_list;
-  if (bookmarks::BookmarkModel* bm =
+  if (bookmarks::BookmarkModel *bm =
           BookmarkModelFactory::GetForBrowserContext(profile);
       bm && bm->loaded()) {
-    auto collect_bm = [&](auto& self, const bookmarks::BookmarkNode* node,
-                          const std::string& folder) -> void {
-      if (!node) return;
+    auto collect_bm = [&](auto &self, const bookmarks::BookmarkNode *node,
+                          const std::string &folder) -> void {
+      if (!node)
+        return;
       if (node->is_url() && node->url().SchemeIsHTTPOrHTTPS()) {
         base::DictValue item;
         item.Set("url", node->url().spec());
@@ -1164,7 +1631,7 @@ void AssWebUIMessageHandler::HandleExportBundle(const base::ListValue& args) {
           (!bm->is_permanent_node(node) && !node->GetTitle().empty())
               ? base::UTF16ToUTF8(node->GetTitle())
               : folder;
-      for (const auto& ch : node->children()) {
+      for (const auto &ch : node->children()) {
         self(self, ch.get(), next_folder);
       }
     };
@@ -1174,9 +1641,9 @@ void AssWebUIMessageHandler::HandleExportBundle(const base::ListValue& args) {
   const int bm_count = static_cast<int>(bm_list.size());
   bundle.Set("bookmarks", std::move(bm_list));
 
-  base::ListValue spaces =
-      profile->GetPrefs() ? LoadSpacesList(profile->GetPrefs())
-                          : DefaultSpacesList();
+  base::ListValue spaces = profile->GetPrefs()
+                               ? LoadSpacesList(profile->GetPrefs())
+                               : DefaultSpacesList();
   const int sp_count = static_cast<int>(spaces.size());
   bundle.Set("spaces", std::move(spaces));
   bundle.Set("theme", AssThemeConfig::FromProfile(profile).ToDict());
@@ -1204,27 +1671,26 @@ void AssWebUIMessageHandler::OnExportBundleDone(std::string callback_id,
   base::DictValue res;
   res.Set("ok", true);
   res.Set("path", result.path);
-  res.Set("message", base::StringPrintf(
-                         "Exported %d bookmarks and %d spaces to "
-                         "Downloads/ass-handover-bundle.json.",
-                         bookmark_count, space_count));
+  res.Set("message",
+          base::StringPrintf("Exported %d bookmarks and %d spaces to "
+                             "Downloads/ass-handover-bundle.json.",
+                             bookmark_count, space_count));
   ResolveJavascriptCallback(base::Value(callback_id),
                             base::Value(std::move(res)));
 }
 
-void AssWebUIMessageHandler::HandleImportBrowser(const base::ListValue& args) {
+void AssWebUIMessageHandler::HandleImportBrowser(const base::ListValue &args) {
   if (args.size() < 2 || !args[0].is_string() || !args[1].is_dict()) {
     return;
   }
   AllowJavascript();
-  Profile* profile = Profile::FromWebUI(web_ui());
+  Profile *profile = Profile::FromWebUI(web_ui());
   if ((!allow_settings_writes_ && !welcome_gated_) ||
       IsWelcomeLocked(profile)) {
-    RejectJavascriptCallback(args[0],
-                             base::Value("welcome already completed"));
+    RejectJavascriptCallback(args[0], base::Value("welcome already completed"));
     return;
   }
-  const std::string* source = args[1].GetDict().FindString("source");
+  const std::string *source = args[1].GetDict().FindString("source");
   if (!source || !IsSupportedImportSource(*source)) {
     RejectJavascriptCallback(args[0], base::Value("unsupported source"));
     return;
@@ -1242,11 +1708,10 @@ void AssWebUIMessageHandler::OnImportBrowserDataReady(std::string callback_id,
     return;
   }
   if (!data.ok) {
-    RejectJavascriptCallback(base::Value(callback_id),
-                             base::Value(data.error));
+    RejectJavascriptCallback(base::Value(callback_id), base::Value(data.error));
     return;
   }
-  Profile* profile = Profile::FromWebUI(web_ui());
+  Profile *profile = Profile::FromWebUI(web_ui());
   if (!profile) {
     RejectJavascriptCallback(base::Value(callback_id),
                              base::Value("profile unavailable"));
@@ -1255,17 +1720,19 @@ void AssWebUIMessageHandler::OnImportBrowserDataReady(std::string callback_id,
 
   int bookmarks_imported = 0;
   if (!data.bookmarks.empty()) {
-    if (bookmarks::BookmarkModel* bm =
+    if (bookmarks::BookmarkModel *bm =
             BookmarkModelFactory::GetForBrowserContext(profile);
         bm && bm->loaded()) {
       std::set<std::string> existing_urls;
-      auto gather = [&](auto& self, const bookmarks::BookmarkNode* node) -> void {
-        if (!node) return;
+      auto gather = [&](auto &self,
+                        const bookmarks::BookmarkNode *node) -> void {
+        if (!node)
+          return;
         if (node->is_url()) {
           existing_urls.insert(node->url().spec());
           return;
         }
-        for (const auto& ch : node->children()) {
+        for (const auto &ch : node->children()) {
           self(self, ch.get());
         }
       };
@@ -1273,32 +1740,31 @@ void AssWebUIMessageHandler::OnImportBrowserDataReady(std::string callback_id,
 
       const std::u16string root_title =
           base::UTF8ToUTF16("Imported from " + data.display_name);
-      const bookmarks::BookmarkNode* import_root = nullptr;
-      for (const auto& ch : bm->other_node()->children()) {
+      const bookmarks::BookmarkNode *import_root = nullptr;
+      for (const auto &ch : bm->other_node()->children()) {
         if (ch->is_folder() && ch->GetTitle() == root_title) {
           import_root = ch.get();
           break;
         }
       }
       if (!import_root) {
-        import_root = bm->AddFolder(bm->other_node(),
-                                    bm->other_node()->children().size(),
-                                    root_title);
+        import_root = bm->AddFolder(
+            bm->other_node(), bm->other_node()->children().size(), root_title);
       }
 
-      std::unordered_map<std::string, const bookmarks::BookmarkNode*> folders;
-      for (const auto& item : data.bookmarks) {
+      std::unordered_map<std::string, const bookmarks::BookmarkNode *> folders;
+      for (const auto &item : data.bookmarks) {
         GURL gurl(item.url);
         if (!gurl.is_valid() || !existing_urls.insert(gurl.spec()).second) {
           continue;
         }
-        const bookmarks::BookmarkNode* target_parent = import_root;
+        const bookmarks::BookmarkNode *target_parent = import_root;
         if (!item.folder.empty() && item.folder != data.display_name) {
           auto it = folders.find(item.folder);
           if (it == folders.end()) {
             const std::u16string f16 = base::UTF8ToUTF16(item.folder);
-            const bookmarks::BookmarkNode* found = nullptr;
-            for (const auto& ch : import_root->children()) {
+            const bookmarks::BookmarkNode *found = nullptr;
+            for (const auto &ch : import_root->children()) {
               if (ch->is_folder() && ch->GetTitle() == f16) {
                 found = ch.get();
                 break;
@@ -1323,12 +1789,14 @@ void AssWebUIMessageHandler::OnImportBrowserDataReady(std::string callback_id,
 
   int history_imported = 0;
   if (!data.history.empty() && !profile->IsOffTheRecord()) {
-    if (history::HistoryService* hs = HistoryServiceFactory::GetForProfile(
+    if (history::HistoryService *hs = HistoryServiceFactory::GetForProfile(
             profile, ServiceAccessType::EXPLICIT_ACCESS)) {
       history::VisitSource vs = history::SOURCE_SYNCED;
-      if (data.source == "zen") vs = history::SOURCE_FIREFOX_IMPORTED;
-      else if (data.source == "safari") vs = history::SOURCE_SAFARI_IMPORTED;
-      for (const auto& h : data.history) {
+      if (data.source == "zen")
+        vs = history::SOURCE_FIREFOX_IMPORTED;
+      else if (data.source == "safari")
+        vs = history::SOURCE_SAFARI_IMPORTED;
+      for (const auto &h : data.history) {
         GURL gurl(h.url);
         if (!gurl.is_valid() || !gurl.SchemeIsHTTPOrHTTPS()) {
           continue;
@@ -1346,30 +1814,43 @@ void AssWebUIMessageHandler::OnImportBrowserDataReady(std::string callback_id,
   if (!data.spaces.empty() && profile->GetPrefs() &&
       !profile->IsOffTheRecord()) {
     base::ListValue existing_spaces = LoadSpacesList(profile->GetPrefs());
-    for (const base::Value& entry : data.spaces) {
+    for (const base::Value &entry : data.spaces) {
       if (existing_spaces.size() >= 12) {
         break;
       }
-      const base::DictValue* sp = entry.GetIfDict();
-      const std::string* raw_name = sp ? sp->FindString("name") : nullptr;
+      const base::DictValue *sp = entry.GetIfDict();
+      const std::string *raw_name = sp ? sp->FindString("name") : nullptr;
       std::string clean_name =
-          raw_name ? SanitizeChromeText(*raw_name, 24) : std::string();
+          raw_name ? SanitizeSpaceLabel(*raw_name, 24) : std::string();
       if (clean_name.empty()) {
         continue;
       }
-      std::string norm_id = NormalizeSpaceId(clean_name);
-      if (HasSpaceId(existing_spaces, norm_id)) {
+      std::string base_id = NormalizeSpaceId(clean_name);
+      if (base_id == kDraftSpaceId) {
+        base_id = "space";
+      }
+      std::string norm_id = base_id;
+      int suffix = 2;
+      while (
+          (HasSpaceId(existing_spaces, norm_id) || norm_id == kDraftSpaceId) &&
+          suffix < 100) {
+        norm_id = base_id.substr(0, 20) + "-" + base::NumberToString(suffix++);
+      }
+      if (HasSpaceId(existing_spaces, norm_id) || norm_id == kDraftSpaceId) {
         continue;
       }
       base::DictValue added;
       added.Set("id", norm_id);
       added.Set("name", clean_name);
-      const std::string* icon = sp->FindString("icon");
+      const std::string *icon = sp->FindString("icon");
       added.Set("icon", icon && !icon->empty() ? SanitizeChromeText(*icon, 20)
                                                : "circle");
-      const std::string* prof = sp->FindString("profileLabel");
+      const std::string *prof = sp->FindString("profileLabel");
       std::string prof_label =
-          prof && !prof->empty() ? SanitizeChromeText(*prof, 24) : "Personal";
+          prof ? SanitizeSpaceLabel(*prof, 24) : std::string();
+      if (prof_label.empty()) {
+        prof_label = "Personal";
+      }
       added.Set("profileLabel", prof_label);
       AddProfileLabel(profile->GetPrefs(), prof_label);
       added.Set("themeId", "inherit");
@@ -1385,14 +1866,24 @@ void AssWebUIMessageHandler::OnImportBrowserDataReady(std::string callback_id,
   if (!data.theme_config.empty() && !profile->IsOffTheRecord()) {
     if (std::optional<AssThemeConfig> parsed_theme =
             AssThemeConfig::FromDict(data.theme_config)) {
-      parsed_theme->WriteToProfile(profile);
-      AssWebUIController::SyncThemeService(profile, *parsed_theme);
+      if (PrefService *prefs = profile->GetPrefs()) {
+        UpdateActiveSpaceThemeColors(prefs, parsed_theme->ink_hex,
+                                     parsed_theme->ground_hex);
+        prefs->SetString(kPrefThemePattern, parsed_theme->pattern);
+        prefs->SetString(kPrefThemeShape, parsed_theme->shape);
+        prefs->SetInteger(kPrefThemeDensity, parsed_theme->density);
+        prefs->SetInteger(kPrefThemeRadius, parsed_theme->radius);
+      }
+      AssWebUIController::SyncThemeService(
+          profile, AssThemeConfig::FromProfile(profile));
+      PushSpacesChanged();
       PushThemeUpdate();
     }
   }
 
   std::string message;
-  if (bookmarks_imported == 0 && history_imported == 0 && spaces_imported == 0) {
+  if (bookmarks_imported == 0 && history_imported == 0 &&
+      spaces_imported == 0) {
     message = "Checked " + data.display_name +
               ": all items already exist or none were found.";
   } else {
@@ -1413,14 +1904,14 @@ void AssWebUIMessageHandler::OnImportBrowserDataReady(std::string callback_id,
                             base::Value(std::move(res)));
 }
 
-void AssWebUIMessageHandler::HandleGetAboutInfo(const base::ListValue& args) {
+void AssWebUIMessageHandler::HandleGetAboutInfo(const base::ListValue &args) {
   if (args.empty() || !args[0].is_string()) {
     return;
   }
   AllowJavascript();
   base::DictValue info;
   info.Set("appVersion", "0.2.0");
-  info.Set("buildChannel", "Chromium 156");
+  info.Set("buildChannel", "Official");
   info.Set("chromiumVersion", std::string(version_info::GetVersionNumber()));
   info.Set("platform", "macOS");
 #if defined(ARCH_CPU_ARM64)
@@ -1431,13 +1922,15 @@ void AssWebUIMessageHandler::HandleGetAboutInfo(const base::ListValue& args) {
   info.Set("arch", "macOS");
 #endif
   info.Set("license", "BSD-3-Clause");
+  info.Set("updaterPolicy", "ML-DSA-87 + SLH-DSA-SHAKE-256f");
+  info.Set("mtc", GetMtcTrustStatusDict());
   ResolveJavascriptCallback(args[0], base::Value(std::move(info)));
 }
 
 void AssWebUIMessageHandler::HandleAboutOpenSettings(
-    const base::ListValue& args) {
+    const base::ListValue &args) {
   AllowJavascript();
-  BrowserWindowInterface* b = ResolveOwningBrowser();
+  BrowserWindowInterface *b = ResolveOwningBrowser();
   // Resolve BEFORE opening Settings: OpenOrFocusAssPage destroys the active
   // About AssModalWidget synchronously and frees `this`.
   if (!args.empty() && args[0].is_string()) {
@@ -1449,7 +1942,7 @@ void AssWebUIMessageHandler::HandleAboutOpenSettings(
 }
 
 void AssWebUIMessageHandler::HandleGetInstalledBrowsers(
-    const base::ListValue& args) {
+    const base::ListValue &args) {
   if (args.empty() || !args[0].is_string()) {
     return;
   }
@@ -1458,17 +1951,17 @@ void AssWebUIMessageHandler::HandleGetInstalledBrowsers(
 }
 
 void AssWebUIMessageHandler::HandleClearBrowsingData(
-    const base::ListValue& args) {
+    const base::ListValue &args) {
   if (args.size() < 2 || !args[0].is_string() || !args[1].is_dict()) {
     return;
   }
   AllowJavascript();
-  Profile* profile = Profile::FromWebUI(web_ui());
+  Profile *profile = Profile::FromWebUI(web_ui());
   if (!allow_settings_writes_ || IsWelcomeLocked(profile)) {
     RejectJavascriptCallback(args[0], base::Value("permission denied"));
     return;
   }
-  const base::DictValue& opts = args[1].GetDict();
+  const base::DictValue &opts = args[1].GetDict();
   uint64_t remove_mask = 0;
   if (opts.FindBool("cache").value_or(false)) {
     remove_mask |= content::BrowsingDataRemover::DATA_TYPE_CACHE;
@@ -1485,18 +1978,18 @@ void AssWebUIMessageHandler::HandleClearBrowsingData(
                              base::Value("Select at least one data type."));
     return;
   }
-  content::BrowsingDataRemover* remover =
+  content::BrowsingDataRemover *remover =
       profile ? profile->GetBrowsingDataRemover() : nullptr;
   if (!remover) {
-    RejectJavascriptCallback(
-        args[0], base::Value("Browsing data remover unavailable."));
+    RejectJavascriptCallback(args[0],
+                             base::Value("Browsing data remover unavailable."));
     return;
   }
   auto obs = std::make_unique<ClearDataObserver>(
       remover, args[0].GetString(),
       base::BindOnce(&AssWebUIMessageHandler::OnClearBrowsingDataDone,
                      weak_factory_.GetWeakPtr()));
-  ClearDataObserver* obs_ptr = obs.get();
+  ClearDataObserver *obs_ptr = obs.get();
   clear_data_observers_.push_back(std::move(obs));
   remover->RemoveAndReply(base::Time(), base::Time::Max(), remove_mask,
                           chrome_browsing_data_remover::ALL_ORIGIN_TYPES,
@@ -1504,11 +1997,10 @@ void AssWebUIMessageHandler::HandleClearBrowsingData(
 }
 
 void AssWebUIMessageHandler::OnClearBrowsingDataDone(
-    ClearDataObserver* done_obs,
-    std::string callback_id,
+    ClearDataObserver *done_obs, std::string callback_id,
     uint64_t failed_data_types) {
   std::erase_if(clear_data_observers_,
-                [done_obs](const std::unique_ptr<ClearDataObserver>& item) {
+                [done_obs](const std::unique_ptr<ClearDataObserver> &item) {
                   return item.get() == done_obs;
                 });
   if (!IsJavascriptAllowed()) {
@@ -1526,15 +2018,14 @@ void AssWebUIMessageHandler::OnClearBrowsingDataDone(
                             base::Value(std::move(res)));
 }
 
-void AssWebUIMessageHandler::HandleFinishWelcome(const base::ListValue& args) {
+void AssWebUIMessageHandler::HandleFinishWelcome(const base::ListValue &args) {
   if (args.empty() || !args[0].is_string()) {
     return;
   }
   AllowJavascript();
-  Profile* profile = Profile::FromWebUI(web_ui());
+  Profile *profile = Profile::FromWebUI(web_ui());
   if (!allow_welcome_writes_ || IsWelcomeLocked(profile)) {
-    RejectJavascriptCallback(args[0],
-                             base::Value("welcome already completed"));
+    RejectJavascriptCallback(args[0], base::Value("welcome already completed"));
     return;
   }
   if (profile && profile->GetPrefs()) {
@@ -1550,25 +2041,25 @@ void AssWebUIMessageHandler::HandleFinishWelcome(const base::ListValue& args) {
   res.Set("redirect",
           open_agents ? "chrome://ass-agents" : "chrome://ass-start");
   ResolveJavascriptCallback(args[0], base::Value(std::move(res)));
-  BrowserWindowInterface* b = ResolveOwningBrowser();
+  BrowserWindowInterface *b = ResolveOwningBrowser();
   DismissIfModal();
   if (open_agents && b) {
     OpenOrFocusAssPage(b, "agents");
   }
 }
 
-void AssWebUIMessageHandler::HandleToggleSidebar(const base::ListValue&) {
-  Profile* profile = Profile::FromWebUI(web_ui());
+void AssWebUIMessageHandler::HandleToggleSidebar(const base::ListValue &) {
+  Profile *profile = Profile::FromWebUI(web_ui());
   if (!profile || !profile->GetPrefs() || IsWelcomeLocked(profile)) {
     return;
   }
-  PrefService* prefs = profile->GetPrefs();
+  PrefService *prefs = profile->GetPrefs();
   prefs->SetBoolean(kPrefSidebarCollapsed,
                     !prefs->GetBoolean(kPrefSidebarCollapsed));
 }
 
-void AssWebUIMessageHandler::HandleOpenCommandBar(const base::ListValue&) {
-  if (BrowserWindowInterface* browser = ResolveOwningBrowser()) {
+void AssWebUIMessageHandler::HandleOpenCommandBar(const base::ListValue &) {
+  if (BrowserWindowInterface *browser = ResolveOwningBrowser()) {
     chrome::ExecuteCommand(browser, IDC_FOCUS_LOCATION);
   }
 }
@@ -1577,27 +2068,33 @@ void AssWebUIMessageHandler::PushThemeUpdate() {
   if (!IsJavascriptAllowed()) {
     return;
   }
-  Profile* profile = Profile::FromWebUI(web_ui());
+  Profile *profile = Profile::FromWebUI(web_ui());
   FireWebUIListener("ass-theme-changed",
                     base::Value(AssThemeConfig::FromProfile(profile).ToDict()));
+}
+
+void AssWebUIMessageHandler::PushStartBlend(const base::DictValue &blend) {
+  if (!IsJavascriptAllowed()) {
+    return;
+  }
+  FireWebUIListener("ass-theme-blend", base::Value(blend.Clone()));
 }
 
 void AssWebUIMessageHandler::PushStartPrefsUpdate() {
   if (!IsJavascriptAllowed()) {
     return;
   }
-  Profile* profile = Profile::FromWebUI(web_ui());
-  const PrefService* prefs = profile ? profile->GetPrefs() : nullptr;
+  Profile *profile = Profile::FromWebUI(web_ui());
+  const PrefService *prefs = profile ? profile->GetPrefs() : nullptr;
+  const std::string active_space =
+      (prefs && profile && !profile->IsOffTheRecord())
+          ? NormalizeSpaceId(prefs->GetString(kPrefActiveSpace))
+          : "personal";
+  base::DictValue art = ResolveSpaceStartArt(prefs, active_space);
   base::DictValue out;
-  std::string art_style = prefs ? prefs->GetString(kPrefThemeArtStyle) : "mark";
-  if (!IsSupportedArtStyle(art_style)) art_style = "mark";
-  std::string art_motion =
-      prefs ? prefs->GetString(kPrefThemeArtMotion) : "gentle";
-  if (!IsSupportedArtMotion(art_motion)) art_motion = "gentle";
-  out.Set("art_style", art_style);
-  out.Set("art_motion", art_motion);
-  out.Set("show_clock",
-          prefs ? prefs->GetBoolean(kPrefStartShowClock) : false);
+  out.Set("space_id", active_space);
+  SetStartArtFields(art, false, &out);
+  out.Set("show_clock", prefs ? prefs->GetBoolean(kPrefStartShowClock) : false);
   out.Set("show_shortcuts",
           prefs ? prefs->GetBoolean(kPrefStartShowShortcuts) : true);
   FireWebUIListener("ass-start-prefs-changed", base::Value(std::move(out)));
@@ -1610,7 +2107,7 @@ void AssWebUIMessageHandler::PushSettingsUpdate() {
   if (!IsJavascriptAllowed()) {
     return;
   }
-  Profile* profile = Profile::FromWebUI(web_ui());
+  Profile *profile = Profile::FromWebUI(web_ui());
   FireWebUIListener("ass-settings-changed",
                     base::Value(BuildSettingsSnapshot(profile)));
 }
@@ -1623,7 +2120,7 @@ void AssWebUIMessageHandler::PushHistoryChanged() {
 
 void AssWebUIMessageHandler::PushSpacesChanged() {
   if (IsJavascriptAllowed() && allow_library_writes_) {
-    Profile* profile = Profile::FromWebUI(web_ui());
+    Profile *profile = Profile::FromWebUI(web_ui());
     FireWebUIListener("ass-spaces-changed",
                       base::Value(BuildLibrarySpacesSnapshot(profile)));
   }
@@ -1633,29 +2130,30 @@ void AssWebUIMessageHandler::PushDownloadsUpdate() {
   if (!IsJavascriptAllowed() || !allow_downloads_writes_) {
     return;
   }
-  Profile* profile = Profile::FromWebUI(web_ui());
+  Profile *profile = Profile::FromWebUI(web_ui());
   FireWebUIListener("ass-downloads-changed",
                     base::Value(BuildDownloadsSnapshot(profile)));
 }
 
 // ---- Extensions ------------------------------------------------------------
 
-base::DictValue AssWebUIMessageHandler::BuildExtensionsSnapshot(
-    Profile* profile) {
+base::DictValue
+AssWebUIMessageHandler::BuildExtensionsSnapshot(Profile *profile) {
   base::DictValue out;
   base::ListValue list;
   if (profile && !profile->IsOffTheRecord()) {
-    auto* reg = extensions::ExtensionRegistry::Get(profile);
-    auto* prefs = extensions::ExtensionPrefs::Get(profile);
+    auto *reg = extensions::ExtensionRegistry::Get(profile);
+    auto *prefs = extensions::ExtensionPrefs::Get(profile);
     std::set<std::string> pinned;
     if (prefs) {
-      for (const auto& id : prefs->GetPinnedExtensions()) {
+      for (const auto &id : prefs->GetPinnedExtensions()) {
         pinned.insert(id);
       }
     }
-    auto append_set = [&](const extensions::ExtensionSet& set, bool enabled) {
-      for (const auto& ext : set) {
-        if (!ext || extensions::Manifest::IsComponentLocation(ext->location())) {
+    auto append_set = [&](const extensions::ExtensionSet &set, bool enabled) {
+      for (const auto &ext : set) {
+        if (!ext ||
+            extensions::Manifest::IsComponentLocation(ext->location())) {
           continue;
         }
         base::DictValue item;
@@ -1665,7 +2163,7 @@ base::DictValue AssWebUIMessageHandler::BuildExtensionsSnapshot(
             ext->short_name().empty() ? ext->name() : ext->short_name();
         item.Set("shortName", SanitizeChromeText(sn, 24));
         item.Set("version", SanitizeChromeText(ext->VersionString(), 32));
-        const std::string* desc =
+        const std::string *desc =
             ext->manifest() ? ext->manifest()->FindStringPath("description")
                             : nullptr;
         item.Set("description",
@@ -1689,29 +2187,29 @@ base::DictValue AssWebUIMessageHandler::BuildExtensionsSnapshot(
   return out;
 }
 
-void AssWebUIMessageHandler::HandleExtensionsList(const base::ListValue& args) {
+void AssWebUIMessageHandler::HandleExtensionsList(const base::ListValue &args) {
   if (args.empty() || !args[0].is_string()) {
     return;
   }
   AllowJavascript();
-  ResolveJavascriptCallback(
-      args[0], base::Value(BuildExtensionsSnapshot(Profile::FromWebUI(web_ui()))));
+  ResolveJavascriptCallback(args[0], base::Value(BuildExtensionsSnapshot(
+                                         Profile::FromWebUI(web_ui()))));
 }
 
 void AssWebUIMessageHandler::HandleExtensionSetEnabled(
-    const base::ListValue& args) {
+    const base::ListValue &args) {
   if (args.size() < 2 || !args[0].is_string() || !args[1].is_dict()) {
     return;
   }
   AllowJavascript();
-  Profile* profile = Profile::FromWebUI(web_ui());
-  const std::string* id = args[1].GetDict().FindString("id");
+  Profile *profile = Profile::FromWebUI(web_ui());
+  const std::string *id = args[1].GetDict().FindString("id");
   std::optional<bool> enabled = args[1].GetDict().FindBool("enabled");
   if (!profile || !id || !enabled) {
     RejectJavascriptCallback(args[0], base::Value("invalid arguments"));
     return;
   }
-  if (auto* registrar = extensions::ExtensionRegistrar::Get(profile)) {
+  if (auto *registrar = extensions::ExtensionRegistrar::Get(profile)) {
     if (*enabled) {
       registrar->EnableExtension(*id);
     } else {
@@ -1724,19 +2222,19 @@ void AssWebUIMessageHandler::HandleExtensionSetEnabled(
 }
 
 void AssWebUIMessageHandler::HandleExtensionSetPinned(
-    const base::ListValue& args) {
+    const base::ListValue &args) {
   if (args.size() < 2 || !args[0].is_string() || !args[1].is_dict()) {
     return;
   }
   AllowJavascript();
-  Profile* profile = Profile::FromWebUI(web_ui());
-  const std::string* id = args[1].GetDict().FindString("id");
+  Profile *profile = Profile::FromWebUI(web_ui());
+  const std::string *id = args[1].GetDict().FindString("id");
   std::optional<bool> pin = args[1].GetDict().FindBool("pinned");
   if (!profile || !id || !pin) {
     RejectJavascriptCallback(args[0], base::Value("invalid arguments"));
     return;
   }
-  if (auto* prefs = extensions::ExtensionPrefs::Get(profile)) {
+  if (auto *prefs = extensions::ExtensionPrefs::Get(profile)) {
     auto ids = prefs->GetPinnedExtensions();
     std::erase(ids, *id);
     if (*pin) {
@@ -1749,18 +2247,18 @@ void AssWebUIMessageHandler::HandleExtensionSetPinned(
 }
 
 void AssWebUIMessageHandler::HandleExtensionUninstall(
-    const base::ListValue& args) {
+    const base::ListValue &args) {
   if (args.size() < 2 || !args[0].is_string() || !args[1].is_dict()) {
     return;
   }
   AllowJavascript();
-  Profile* profile = Profile::FromWebUI(web_ui());
-  const std::string* id = args[1].GetDict().FindString("id");
+  Profile *profile = Profile::FromWebUI(web_ui());
+  const std::string *id = args[1].GetDict().FindString("id");
   if (!profile || !id) {
     RejectJavascriptCallback(args[0], base::Value("invalid arguments"));
     return;
   }
-  if (auto* registrar = extensions::ExtensionRegistrar::Get(profile)) {
+  if (auto *registrar = extensions::ExtensionRegistrar::Get(profile)) {
     registrar->UninstallExtension(
         *id, extensions::UNINSTALL_REASON_USER_INITIATED, nullptr);
   }
@@ -1768,8 +2266,7 @@ void AssWebUIMessageHandler::HandleExtensionUninstall(
                             base::Value(BuildExtensionsSnapshot(profile)));
 }
 
-void AssWebUIMessageHandler::HandleExtensionOpenStore(
-    const base::ListValue&) {
+void AssWebUIMessageHandler::HandleExtensionOpenStore(const base::ListValue &) {
   // Resolves owning browser whether `ass://extensions` or `ass://library` is
   // hosted inside AssModalWidget or inside a tab, opens Chrome Web Store in a
   // real tab in the active Space, and dismisses the modal immediately.
@@ -1779,7 +2276,7 @@ void AssWebUIMessageHandler::HandleExtensionOpenStore(
 
 // ---- History ---------------------------------------------------------------
 
-void AssWebUIMessageHandler::HandleHistoryQuery(const base::ListValue& args) {
+void AssWebUIMessageHandler::HandleHistoryQuery(const base::ListValue &args) {
   if (args.empty() || !args[0].is_string()) {
     return;
   }
@@ -1788,16 +2285,16 @@ void AssWebUIMessageHandler::HandleHistoryQuery(const base::ListValue& args) {
   std::string raw_query;
   int max_count = 200;
   if (args.size() >= 2 && args[1].is_dict()) {
-    if (const std::string* q = args[1].GetDict().FindString("query")) {
+    if (const std::string *q = args[1].GetDict().FindString("query")) {
       raw_query = std::string(base::TrimWhitespaceASCII(*q, base::TRIM_ALL));
     }
     if (std::optional<int> lim = args[1].GetDict().FindInt("maxCount")) {
       max_count = std::clamp(*lim, 1, 500);
     }
   }
-  Profile* profile = Profile::FromWebUI(web_ui());
+  Profile *profile = Profile::FromWebUI(web_ui());
   const bool is_private = profile && profile->IsOffTheRecord();
-  history::HistoryService* hs =
+  history::HistoryService *hs =
       (profile && !is_private)
           ? HistoryServiceFactory::GetForProfile(
                 profile, ServiceAccessType::EXPLICIT_ACCESS)
@@ -1815,27 +2312,26 @@ void AssWebUIMessageHandler::HandleHistoryQuery(const base::ListValue& args) {
   history::QueryOptions opts;
   opts.max_count = max_count + 1;
   opts.duplicate_policy = history::QueryOptions::REMOVE_DUPLICATES_PER_DAY;
-  hs->QueryHistory(
-      base::UTF8ToUTF16(raw_query), opts,
-      base::BindOnce(&AssWebUIMessageHandler::OnHistoryQueryDone,
-                     weak_factory_.GetWeakPtr(), callback_id, max_count),
-      &history_query_tracker_);
+  hs->QueryHistory(base::UTF8ToUTF16(raw_query), opts,
+                   base::BindOnce(&AssWebUIMessageHandler::OnHistoryQueryDone,
+                                  weak_factory_.GetWeakPtr(), callback_id,
+                                  max_count),
+                   &history_query_tracker_);
 }
 
-void AssWebUIMessageHandler::OnHistoryQueryDone(
-    std::string callback_id,
-    int max_count,
-    history::QueryResults results) {
+void AssWebUIMessageHandler::OnHistoryQueryDone(std::string callback_id,
+                                                int max_count,
+                                                history::QueryResults results) {
   if (!IsJavascriptAllowed()) {
     return;
   }
-  Profile* profile = Profile::FromWebUI(web_ui());
+  Profile *profile = Profile::FromWebUI(web_ui());
   const base::Time today_midnight = base::Time::Now().LocalMidnight();
   const base::Time yesterday_midnight = today_midnight - base::Days(1);
   base::ListValue entries;
   bool has_more = false;
-  for (const auto& row : results) {
-    const GURL& u = row.url();
+  for (const auto &row : results) {
+    const GURL &u = row.url();
     if (!u.is_valid() ||
         (u.SchemeIs("chrome") &&
          (u.host() == kChromeChromeHost || u.host() == kChromeCmdkHost ||
@@ -1864,11 +2360,10 @@ void AssWebUIMessageHandler::OnHistoryQueryDone(
     }
     base::Time::Exploded ex{};
     vt.LocalExplode(&ex);
-    std::string date_key =
-        ex.HasValidValues()
-            ? base::StringPrintf("%04d-%02d-%02d", ex.year, ex.month,
-                                 ex.day_of_month)
-            : std::string();
+    std::string date_key = ex.HasValidValues()
+                               ? base::StringPrintf("%04d-%02d-%02d", ex.year,
+                                                    ex.month, ex.day_of_month)
+                               : std::string();
     std::string time_label =
         vt.is_null()
             ? std::string()
@@ -1901,11 +2396,11 @@ void AssWebUIMessageHandler::OnHistoryQueryDone(
                             base::Value(std::move(out)));
 }
 
-void AssWebUIMessageHandler::HandleHistoryOpen(const base::ListValue& args) {
+void AssWebUIMessageHandler::HandleHistoryOpen(const base::ListValue &args) {
   if (args.empty() || !args[0].is_dict()) {
     return;
   }
-  const std::string* raw_url = args[0].GetDict().FindString("url");
+  const std::string *raw_url = args[0].GetDict().FindString("url");
   if (!raw_url || raw_url->empty()) {
     return;
   }
@@ -1925,16 +2420,16 @@ void AssWebUIMessageHandler::HandleHistoryOpen(const base::ListValue& args) {
 }
 
 void AssWebUIMessageHandler::HandleHistoryDeleteItem(
-    const base::ListValue& args) {
+    const base::ListValue &args) {
   if (args.size() < 2 || !args[0].is_string() || !args[1].is_dict()) {
     return;
   }
   AllowJavascript();
   const std::string callback_id = args[0].GetString();
-  Profile* profile = Profile::FromWebUI(web_ui());
-  const std::string* raw_url = args[1].GetDict().FindString("url");
+  Profile *profile = Profile::FromWebUI(web_ui());
+  const std::string *raw_url = args[1].GetDict().FindString("url");
   GURL target = raw_url ? GURL(*raw_url) : GURL();
-  history::HistoryService* hs =
+  history::HistoryService *hs =
       (profile && !profile->IsOffTheRecord())
           ? HistoryServiceFactory::GetForProfile(
                 profile, ServiceAccessType::EXPLICIT_ACCESS)
@@ -1972,19 +2467,19 @@ void AssWebUIMessageHandler::OnHistoryMutationDone(std::string callback_id) {
 }
 
 void AssWebUIMessageHandler::HandleHistoryClearAll(
-    const base::ListValue& args) {
+    const base::ListValue &args) {
   if (args.size() < 2 || !args[0].is_string() || !args[1].is_dict()) {
     return;
   }
   AllowJavascript();
   const std::string callback_id = args[0].GetString();
-  Profile* profile = Profile::FromWebUI(web_ui());
+  Profile *profile = Profile::FromWebUI(web_ui());
   if (!profile || profile->IsOffTheRecord()) {
     RejectJavascriptCallback(base::Value(callback_id),
                              base::Value("history unavailable"));
     return;
   }
-  const std::string* range_ptr = args[1].GetDict().FindString("range");
+  const std::string *range_ptr = args[1].GetDict().FindString("range");
   const std::string range = range_ptr ? *range_ptr : "all";
   base::Time begin_time;
   const base::Time now = base::Time::Now();
@@ -2001,7 +2496,7 @@ void AssWebUIMessageHandler::HandleHistoryClearAll(
                              base::Value("invalid range"));
     return;
   }
-  content::BrowsingDataRemover* remover = profile->GetBrowsingDataRemover();
+  content::BrowsingDataRemover *remover = profile->GetBrowsingDataRemover();
   if (!remover) {
     RejectJavascriptCallback(base::Value(callback_id),
                              base::Value("browsing data remover unavailable"));
@@ -2011,7 +2506,7 @@ void AssWebUIMessageHandler::HandleHistoryClearAll(
       remover, callback_id,
       base::BindOnce(&AssWebUIMessageHandler::OnClearBrowsingDataDone,
                      weak_factory_.GetWeakPtr()));
-  ClearDataObserver* obs_ptr = obs.get();
+  ClearDataObserver *obs_ptr = obs.get();
   clear_data_observers_.push_back(std::move(obs));
   remover->RemoveAndReply(begin_time, base::Time::Max(),
                           chrome_browsing_data_remover::DATA_TYPE_HISTORY,
@@ -2021,34 +2516,34 @@ void AssWebUIMessageHandler::HandleHistoryClearAll(
 
 // ---- Downloads -------------------------------------------------------------
 
-base::DictValue AssWebUIMessageHandler::BuildDownloadsSnapshot(
-    Profile* profile) {
+base::DictValue
+AssWebUIMessageHandler::BuildDownloadsSnapshot(Profile *profile) {
   base::DictValue out;
   base::ListValue list;
-  if (content::DownloadManager* dm =
+  if (content::DownloadManager *dm =
           profile ? profile->GetDownloadManager() : nullptr) {
     content::DownloadManager::DownloadVector items;
     dm->GetAllDownloads(&items);
-    std::vector<download::DownloadItem*> sorted;
+    std::vector<download::DownloadItem *> sorted;
     sorted.reserve(items.size());
-    for (download::DownloadItem* item : items) {
+    for (download::DownloadItem *item : items) {
       if (item && !item->IsTransient()) {
         sorted.push_back(item);
       }
     }
-    std::sort(sorted.begin(), sorted.end(),
-              [](const download::DownloadItem* a,
-                 const download::DownloadItem* b) {
-                if (a->GetStartTime() != b->GetStartTime()) {
-                  return a->GetStartTime() > b->GetStartTime();
-                }
-                return a->GetId() > b->GetId();
-              });
+    std::sort(
+        sorted.begin(), sorted.end(),
+        [](const download::DownloadItem *a, const download::DownloadItem *b) {
+          if (a->GetStartTime() != b->GetStartTime()) {
+            return a->GetStartTime() > b->GetStartTime();
+          }
+          return a->GetId() > b->GetId();
+        });
 
     const base::Time today_midnight = base::Time::Now().LocalMidnight();
     const base::Time yesterday_midnight = today_midnight - base::Days(1);
 
-    for (download::DownloadItem* item : sorted) {
+    for (download::DownloadItem *item : sorted) {
       const auto st = item->GetState();
       std::string state_str = "interrupted";
       if (st == download::DownloadItem::IN_PROGRESS) {
@@ -2068,7 +2563,7 @@ base::DictValue AssWebUIMessageHandler::BuildDownloadsSnapshot(
         filename = "Download";
       }
 
-      const GURL& u = item->GetURL();
+      const GURL &u = item->GetURL();
       const bool show_url =
           u.is_valid() && !item->IsUrlTruncated() && u.spec().size() <= 512;
       const base::Time start = item->GetStartTime();
@@ -2101,7 +2596,8 @@ base::DictValue AssWebUIMessageHandler::BuildDownloadsSnapshot(
       std::string interrupt_reason;
       if (st == download::DownloadItem::INTERRUPTED) {
         interrupt_reason = SanitizeChromeText(
-            download::DownloadInterruptReasonToString(item->GetLastReason()), 80);
+            download::DownloadInterruptReasonToString(item->GetLastReason()),
+            80);
       }
 
       base::DictValue d;
@@ -2138,9 +2634,9 @@ base::DictValue AssWebUIMessageHandler::BuildDownloadsSnapshot(
   return out;
 }
 
-download::DownloadItem* AssWebUIMessageHandler::FindDownloadFromArgs(
-    Profile* profile,
-    const base::ListValue& args) {
+download::DownloadItem *
+AssWebUIMessageHandler::FindDownloadFromArgs(Profile *profile,
+                                             const base::ListValue &args) {
   if (!profile || args.size() < 2 || !args[1].is_dict()) {
     return nullptr;
   }
@@ -2148,26 +2644,26 @@ download::DownloadItem* AssWebUIMessageHandler::FindDownloadFromArgs(
   if (!id || *id < 0) {
     return nullptr;
   }
-  content::DownloadManager* dm = profile->GetDownloadManager();
+  content::DownloadManager *dm = profile->GetDownloadManager();
   return dm ? dm->GetDownload(static_cast<uint32_t>(*id)) : nullptr;
 }
 
-void AssWebUIMessageHandler::HandleDownloadsList(const base::ListValue& args) {
+void AssWebUIMessageHandler::HandleDownloadsList(const base::ListValue &args) {
   if (args.empty() || !args[0].is_string()) {
     return;
   }
   AllowJavascript();
-  ResolveJavascriptCallback(
-      args[0], base::Value(BuildDownloadsSnapshot(Profile::FromWebUI(web_ui()))));
+  ResolveJavascriptCallback(args[0], base::Value(BuildDownloadsSnapshot(
+                                         Profile::FromWebUI(web_ui()))));
 }
 
-void AssWebUIMessageHandler::HandleDownloadsOpen(const base::ListValue& args) {
+void AssWebUIMessageHandler::HandleDownloadsOpen(const base::ListValue &args) {
   if (args.size() < 2 || !args[0].is_string()) {
     return;
   }
   AllowJavascript();
-  Profile* profile = Profile::FromWebUI(web_ui());
-  download::DownloadItem* item = FindDownloadFromArgs(profile, args);
+  Profile *profile = Profile::FromWebUI(web_ui());
+  download::DownloadItem *item = FindDownloadFromArgs(profile, args);
   if (!item) {
     RejectJavascriptCallback(args[0], base::Value("download not found"));
     return;
@@ -2182,13 +2678,13 @@ void AssWebUIMessageHandler::HandleDownloadsOpen(const base::ListValue& args) {
 }
 
 void AssWebUIMessageHandler::HandleDownloadsReveal(
-    const base::ListValue& args) {
+    const base::ListValue &args) {
   if (args.size() < 2 || !args[0].is_string()) {
     return;
   }
   AllowJavascript();
-  Profile* profile = Profile::FromWebUI(web_ui());
-  download::DownloadItem* item = FindDownloadFromArgs(profile, args);
+  Profile *profile = Profile::FromWebUI(web_ui());
+  download::DownloadItem *item = FindDownloadFromArgs(profile, args);
   if (!item) {
     RejectJavascriptCallback(args[0], base::Value("download not found"));
     return;
@@ -2202,13 +2698,13 @@ void AssWebUIMessageHandler::HandleDownloadsReveal(
                             base::Value(BuildDownloadsSnapshot(profile)));
 }
 
-void AssWebUIMessageHandler::HandleDownloadsPause(const base::ListValue& args) {
+void AssWebUIMessageHandler::HandleDownloadsPause(const base::ListValue &args) {
   if (args.size() < 2 || !args[0].is_string()) {
     return;
   }
   AllowJavascript();
-  Profile* profile = Profile::FromWebUI(web_ui());
-  download::DownloadItem* item = FindDownloadFromArgs(profile, args);
+  Profile *profile = Profile::FromWebUI(web_ui());
+  download::DownloadItem *item = FindDownloadFromArgs(profile, args);
   if (!item) {
     RejectJavascriptCallback(args[0], base::Value("download not found"));
     return;
@@ -2222,13 +2718,13 @@ void AssWebUIMessageHandler::HandleDownloadsPause(const base::ListValue& args) {
 }
 
 void AssWebUIMessageHandler::HandleDownloadsResume(
-    const base::ListValue& args) {
+    const base::ListValue &args) {
   if (args.size() < 2 || !args[0].is_string()) {
     return;
   }
   AllowJavascript();
-  Profile* profile = Profile::FromWebUI(web_ui());
-  download::DownloadItem* item = FindDownloadFromArgs(profile, args);
+  Profile *profile = Profile::FromWebUI(web_ui());
+  download::DownloadItem *item = FindDownloadFromArgs(profile, args);
   if (!item) {
     RejectJavascriptCallback(args[0], base::Value("download not found"));
     return;
@@ -2241,13 +2737,13 @@ void AssWebUIMessageHandler::HandleDownloadsResume(
 }
 
 void AssWebUIMessageHandler::HandleDownloadsCancel(
-    const base::ListValue& args) {
+    const base::ListValue &args) {
   if (args.size() < 2 || !args[0].is_string()) {
     return;
   }
   AllowJavascript();
-  Profile* profile = Profile::FromWebUI(web_ui());
-  download::DownloadItem* item = FindDownloadFromArgs(profile, args);
+  Profile *profile = Profile::FromWebUI(web_ui());
+  download::DownloadItem *item = FindDownloadFromArgs(profile, args);
   if (!item) {
     RejectJavascriptCallback(args[0], base::Value("download not found"));
     return;
@@ -2261,13 +2757,13 @@ void AssWebUIMessageHandler::HandleDownloadsCancel(
 }
 
 void AssWebUIMessageHandler::HandleDownloadsRemove(
-    const base::ListValue& args) {
+    const base::ListValue &args) {
   if (args.size() < 2 || !args[0].is_string()) {
     return;
   }
   AllowJavascript();
-  Profile* profile = Profile::FromWebUI(web_ui());
-  download::DownloadItem* item = FindDownloadFromArgs(profile, args);
+  Profile *profile = Profile::FromWebUI(web_ui());
+  download::DownloadItem *item = FindDownloadFromArgs(profile, args);
   if (!item) {
     RejectJavascriptCallback(args[0], base::Value("download not found"));
     return;
@@ -2281,24 +2777,24 @@ void AssWebUIMessageHandler::HandleDownloadsRemove(
 }
 
 void AssWebUIMessageHandler::HandleDownloadsClearCompleted(
-    const base::ListValue& args) {
+    const base::ListValue &args) {
   if (args.empty() || !args[0].is_string()) {
     return;
   }
   AllowJavascript();
-  Profile* profile = Profile::FromWebUI(web_ui());
-  if (content::DownloadManager* dm =
+  Profile *profile = Profile::FromWebUI(web_ui());
+  if (content::DownloadManager *dm =
           profile ? profile->GetDownloadManager() : nullptr) {
     content::DownloadManager::DownloadVector items;
     dm->GetAllDownloads(&items);
-    std::vector<download::DownloadItem*> to_remove;
-    for (download::DownloadItem* item : items) {
+    std::vector<download::DownloadItem *> to_remove;
+    for (download::DownloadItem *item : items) {
       if (item && !item->IsTransient() &&
           item->GetState() != download::DownloadItem::IN_PROGRESS) {
         to_remove.push_back(item);
       }
     }
-    for (download::DownloadItem* item : to_remove) {
+    for (download::DownloadItem *item : to_remove) {
       item->Remove();
     }
   }
@@ -2308,12 +2804,12 @@ void AssWebUIMessageHandler::HandleDownloadsClearCompleted(
 
 // ---- Library (Spaces Overview + Bookmarks) ---------------------------------
 
-base::DictValue AssWebUIMessageHandler::BuildLibrarySpacesSnapshot(
-    Profile* profile) {
+base::DictValue
+AssWebUIMessageHandler::BuildLibrarySpacesSnapshot(Profile *profile) {
   base::DictValue out;
   const bool is_private = profile && profile->IsOffTheRecord();
   out.Set("isPrivate", is_private);
-  const PrefService* prefs = profile ? profile->GetPrefs() : nullptr;
+  const PrefService *prefs = profile ? profile->GetPrefs() : nullptr;
 
   if (is_private) {
     out.Set("activeSpaceId", "private");
@@ -2325,17 +2821,17 @@ base::DictValue AssWebUIMessageHandler::BuildLibrarySpacesSnapshot(
     priv.Set("profileLabel", "Private");
     priv.Set("active", true);
     base::ListValue tabs_arr;
-    if (BrowserWindowInterface* b = ResolveOwningBrowser();
+    if (BrowserWindowInterface *b = ResolveOwningBrowser();
         b && b->GetTabStripModel()) {
-      TabStripModel* model = b->GetTabStripModel();
+      TabStripModel *model = b->GetTabStripModel();
       const int active_index = model->active_index();
       for (int i = 0; i < model->count(); ++i) {
-        content::WebContents* wc = model->GetWebContentsAt(i);
+        content::WebContents *wc = model->GetWebContentsAt(i);
         if (!wc || IsAssBlankStartUrl(wc->GetVisibleURL())) {
           continue;
         }
         base::DictValue tab;
-        const GURL& u = wc->GetVisibleURL();
+        const GURL &u = wc->GetVisibleURL();
         tab.Set("index", i);
         std::string title =
             SanitizeChromeText(base::UTF16ToUTF8(wc->GetTitle()), 120);
@@ -2359,24 +2855,24 @@ base::DictValue AssWebUIMessageHandler::BuildLibrarySpacesSnapshot(
 
   std::string active_space =
       prefs ? NormalizeSpaceId(prefs->GetString(kPrefActiveSpace)) : "personal";
-  base::ListValue spaces = LoadSpacesList(prefs);
+  base::ListValue spaces = LoadSpacesListWithDraft(prefs);
   if (!HasSpaceId(spaces, active_space)) {
     active_space = "personal";
   }
 
   std::unordered_map<std::string, base::ListValue> tabs_by_space;
   std::set<std::string> awake_pin_ids;
-  if (BrowserWindowInterface* b = ResolveOwningBrowser();
+  if (BrowserWindowInterface *b = ResolveOwningBrowser();
       b && b->GetTabStripModel()) {
-    TabStripModel* model = b->GetTabStripModel();
+    TabStripModel *model = b->GetTabStripModel();
     const int active_index = model->active_index();
     for (int i = 0; i < model->count(); ++i) {
-      content::WebContents* wc = model->GetWebContentsAt(i);
+      content::WebContents *wc = model->GetWebContentsAt(i);
       if (!wc) {
         continue;
       }
       const bool is_pinned = model->IsTabPinned(i);
-      const GURL& u = wc->GetVisibleURL();
+      const GURL &u = wc->GetVisibleURL();
       if (!is_pinned && IsAssBlankStartUrl(u)) {
         continue;
       }
@@ -2391,7 +2887,8 @@ base::DictValue AssWebUIMessageHandler::BuildLibrarySpacesSnapshot(
       tab.Set("dormant", false);
       std::string title =
           SanitizeChromeText(base::UTF16ToUTF8(wc->GetTitle()), 120);
-      tab.Set("title", title.empty() ? (u.has_host() ? u.host() : "Tab") : title);
+      tab.Set("title",
+              title.empty() ? (u.has_host() ? u.host() : "Tab") : title);
       tab.Set("url", u.is_valid() ? SanitizeChromeText(u.spec(), 256) : "");
       tab.Set("host", u.has_host() ? SanitizeChromeText(u.host(), 96) : "");
       tab.Set("pinned", is_pinned);
@@ -2408,24 +2905,24 @@ base::DictValue AssWebUIMessageHandler::BuildLibrarySpacesSnapshot(
     }
   }
 
-  for (const base::Value& pv : LoadPinnedItems(prefs)) {
-    const base::DictValue* p = pv.GetIfDict();
+  for (const base::Value &pv : LoadPinnedItems(prefs)) {
+    const base::DictValue *p = pv.GetIfDict();
     if (!p) {
       continue;
     }
-    const std::string* pin_id = p->FindString("id");
-    const std::string* raw_url = p->FindString("url");
+    const std::string *pin_id = p->FindString("id");
+    const std::string *raw_url = p->FindString("url");
     if (!pin_id || pin_id->empty() || !raw_url || raw_url->empty() ||
         awake_pin_ids.contains(*pin_id)) {
       continue;
     }
-    const std::string* raw_sp = p->FindString("spaceId");
+    const std::string *raw_sp = p->FindString("spaceId");
     std::string sp_id = NormalizeSpaceId(raw_sp ? *raw_sp : active_space);
     if (!HasSpaceId(spaces, sp_id)) {
       sp_id = "personal";
     }
-    const std::string* raw_title = p->FindString("title");
-    const std::string* fav = p->FindString("favicon");
+    const std::string *raw_title = p->FindString("title");
+    const std::string *fav = p->FindString("favicon");
     GURL u(*raw_url);
     base::DictValue pin_tab;
     pin_tab.Set("index", -1);
@@ -2435,7 +2932,8 @@ base::DictValue AssWebUIMessageHandler::BuildLibrarySpacesSnapshot(
     pin_tab.Set("active", false);
     std::string title =
         raw_title ? SanitizeChromeText(*raw_title, 120) : std::string();
-    pin_tab.Set("title", title.empty() ? (u.has_host() ? u.host() : "Pinned") : title);
+    pin_tab.Set("title",
+                title.empty() ? (u.has_host() ? u.host() : "Pinned") : title);
     pin_tab.Set("url", SanitizeChromeText(*raw_url, 256));
     pin_tab.Set("host", u.is_valid() && u.has_host()
                             ? SanitizeChromeText(u.host(), 96)
@@ -2451,15 +2949,28 @@ base::DictValue AssWebUIMessageHandler::BuildLibrarySpacesSnapshot(
   }
 
   base::ListValue enriched;
-  for (base::Value& item : spaces) {
-    base::DictValue* sp = item.GetIfDict();
+  for (base::Value &item : spaces) {
+    base::DictValue *sp = item.GetIfDict();
     if (!sp) {
       continue;
     }
     base::DictValue card = sp->Clone();
-    const std::string* sid = card.FindString("id");
+    if (base::DictValue *card_art = card.FindDict("startArt")) {
+      card_art->Remove("imageDataUrl");
+    }
+    const std::string *sid = card.FindString("id");
     const std::string key = sid ? *sid : "personal";
     card.Set("active", key == active_space);
+    std::string sp_ink;
+    std::string sp_ground;
+    if (ResolveThemeColorsForSpace(prefs, key, &sp_ink, &sp_ground,
+                                   is_private)) {
+      card.Set("ink", sp_ink);
+      card.Set("ground", sp_ground);
+    }
+    if (!card.FindDict("startArt")) {
+      card.Set("startArt", ResolveSpaceStartArt(prefs, key));
+    }
     auto it = tabs_by_space.find(key);
     card.Set("tabs", it != tabs_by_space.end() ? std::move(it->second)
                                                : base::ListValue());
@@ -2468,34 +2979,38 @@ base::DictValue AssWebUIMessageHandler::BuildLibrarySpacesSnapshot(
 
   out.Set("activeSpaceId", active_space);
   out.Set("spaces", std::move(enriched));
+  const double lib_swipe_sens =
+      prefs && prefs->FindPreference(kPrefTabsSwipeSensitivity)
+          ? std::clamp(prefs->GetDouble(kPrefTabsSwipeSensitivity), 0.45, 1.50)
+          : 0.72;
+  out.Set("swipeSensitivity", lib_swipe_sens);
   out.Set("profiles", LoadProfilesList(prefs));
   return out;
 }
 
 void AssWebUIMessageHandler::HandleLibraryListSpaces(
-    const base::ListValue& args) {
+    const base::ListValue &args) {
   if (args.empty() || !args[0].is_string()) {
     return;
   }
   AllowJavascript();
-  ResolveJavascriptCallback(
-      args[0],
-      base::Value(BuildLibrarySpacesSnapshot(Profile::FromWebUI(web_ui()))));
+  ResolveJavascriptCallback(args[0], base::Value(BuildLibrarySpacesSnapshot(
+                                         Profile::FromWebUI(web_ui()))));
 }
 
 void AssWebUIMessageHandler::HandleLibrarySwitchSpace(
-    const base::ListValue& args) {
+    const base::ListValue &args) {
   if (args.size() < 2 || !args[0].is_string() || !args[1].is_dict()) {
     return;
   }
   AllowJavascript();
-  Profile* profile = Profile::FromWebUI(web_ui());
-  const std::string* id = args[1].GetDict().FindString("id");
+  Profile *profile = Profile::FromWebUI(web_ui());
+  const std::string *id = args[1].GetDict().FindString("id");
   if (!id) {
     RejectJavascriptCallback(args[0], base::Value("missing space id"));
     return;
   }
-  if (BrowserWindowInterface* b = ResolveOwningBrowser()) {
+  if (BrowserWindowInterface *b = ResolveOwningBrowser()) {
     SwitchBrowserToSpace(b, *id);
   }
   ResolveJavascriptCallback(args[0],
@@ -2504,17 +3019,17 @@ void AssWebUIMessageHandler::HandleLibrarySwitchSpace(
 }
 
 void AssWebUIMessageHandler::HandleLibraryActivateTab(
-    const base::ListValue& args) {
+    const base::ListValue &args) {
   if (args.size() < 2 || !args[0].is_string() || !args[1].is_dict()) {
     return;
   }
   AllowJavascript();
-  Profile* profile = Profile::FromWebUI(web_ui());
+  Profile *profile = Profile::FromWebUI(web_ui());
   std::optional<int> idx = args[1].GetDict().FindInt("index");
-  if (BrowserWindowInterface* b = ResolveOwningBrowser();
+  if (BrowserWindowInterface *b = ResolveOwningBrowser();
       b && b->GetTabStripModel() && idx && *idx >= 0 &&
       *idx < b->GetTabStripModel()->count()) {
-    content::WebContents* wc = b->GetTabStripModel()->GetWebContentsAt(*idx);
+    content::WebContents *wc = b->GetTabStripModel()->GetWebContentsAt(*idx);
     if (profile && !profile->IsOffTheRecord() && wc) {
       const std::string sp = GetOrAssignTabSpace(wc, "personal");
       SwitchBrowserToSpace(b, sp, wc);
@@ -2528,17 +3043,17 @@ void AssWebUIMessageHandler::HandleLibraryActivateTab(
 }
 
 void AssWebUIMessageHandler::HandleLibraryActivatePin(
-    const base::ListValue& args) {
+    const base::ListValue &args) {
   if (args.size() < 2 || !args[0].is_string() || !args[1].is_dict()) {
     return;
   }
   AllowJavascript();
-  Profile* profile = Profile::FromWebUI(web_ui());
-  const std::string* pin_id = args[1].GetDict().FindString("pinId");
+  Profile *profile = Profile::FromWebUI(web_ui());
+  const std::string *pin_id = args[1].GetDict().FindString("pinId");
   if (!pin_id) {
     pin_id = args[1].GetDict().FindString("id");
   }
-  if (BrowserWindowInterface* b = ResolveOwningBrowser();
+  if (BrowserWindowInterface *b = ResolveOwningBrowser();
       b && pin_id && !pin_id->empty()) {
     ActivateOrOpenPinnedItem(b, *pin_id);
   }
@@ -2548,19 +3063,20 @@ void AssWebUIMessageHandler::HandleLibraryActivatePin(
 }
 
 void AssWebUIMessageHandler::HandleLibraryCreateSpace(
-    const base::ListValue& args) {
+    const base::ListValue &args) {
   if (args.size() < 2 || !args[0].is_string() || !args[1].is_dict()) {
     return;
   }
   AllowJavascript();
-  Profile* profile = Profile::FromWebUI(web_ui());
+  Profile *profile = Profile::FromWebUI(web_ui());
   if (!profile || !profile->GetPrefs() || profile->IsOffTheRecord()) {
     RejectJavascriptCallback(args[0], base::Value("unavailable"));
     return;
   }
-  const base::DictValue& d = args[1].GetDict();
-  const std::string* raw_name = d.FindString("name");
-  std::string name = raw_name ? SanitizeChromeText(*raw_name, 24) : std::string();
+  const base::DictValue &d = args[1].GetDict();
+  const std::string *raw_name = d.FindString("name");
+  std::string name =
+      raw_name ? SanitizeSpaceLabel(*raw_name, 24) : std::string();
   if (name.empty()) {
     RejectJavascriptCallback(args[0], base::Value("invalid space name"));
     return;
@@ -2571,49 +3087,150 @@ void AssWebUIMessageHandler::HandleLibraryCreateSpace(
     return;
   }
   std::string base_id = NormalizeSpaceId(name);
+  if (base_id == kDraftSpaceId) {
+    base_id = "space";
+  }
   std::string id = base_id;
   int suffix = 2;
-  while (HasSpaceId(spaces, id) && suffix < 100) {
+  while ((HasSpaceId(spaces, id) || id == kDraftSpaceId) && suffix < 100) {
     id = base_id.substr(0, 20) + "-" + base::NumberToString(suffix++);
+  }
+  if (HasSpaceId(spaces, id) || id == kDraftSpaceId) {
+    RejectJavascriptCallback(args[0], base::Value("space id unavailable"));
+    return;
   }
   base::DictValue sp;
   sp.Set("id", id);
   sp.Set("name", name);
-  const std::string* icon = d.FindString("icon");
+  const std::string *icon = d.FindString("icon");
   sp.Set("icon",
          icon && !icon->empty() ? SanitizeChromeText(*icon, 20) : "circle");
-  const std::string* prof = d.FindString("profileLabel");
-  const std::string prof_label =
-      prof && !prof->empty() ? SanitizeChromeText(*prof, 24) : "Personal";
+  const std::string *prof = d.FindString("profileLabel");
+  std::string prof_label = prof ? SanitizeSpaceLabel(*prof, 24) : std::string();
+  if (prof_label.empty()) {
+    prof_label = "Personal";
+  }
   sp.Set("profileLabel", prof_label);
   AddProfileLabel(profile->GetPrefs(), prof_label);
   sp.Set("themeId", "inherit");
   spaces.Append(std::move(sp));
   SaveSpacesList(profile->GetPrefs(), spaces);
-  if (BrowserWindowInterface* b = ResolveOwningBrowser()) {
+  if (BrowserWindowInterface *b = ResolveOwningBrowser()) {
     SwitchBrowserToSpace(b, id);
+  }
+  NotifyMacSpacesMenuChanged();
+  ResolveJavascriptCallback(args[0],
+                            base::Value(BuildLibrarySpacesSnapshot(profile)));
+}
+
+void AssWebUIMessageHandler::HandleLibraryReorderSpaces(
+    const base::ListValue &args) {
+  if (args.size() < 2 || !args[0].is_string() || !args[1].is_dict()) {
+    return;
+  }
+  AllowJavascript();
+  Profile *profile = Profile::FromWebUI(web_ui());
+  if (!profile || !profile->GetPrefs() || profile->IsOffTheRecord()) {
+    RejectJavascriptCallback(args[0], base::Value("unavailable"));
+    return;
+  }
+  const base::ListValue *ids_list = args[1].GetDict().FindList("ids");
+  if (!ids_list) {
+    RejectJavascriptCallback(args[0], base::Value("missing ids"));
+    return;
+  }
+  std::vector<std::string> ids;
+  ids.reserve(ids_list->size());
+  for (const base::Value &v : *ids_list) {
+    if (v.is_string() && !v.GetString().empty()) {
+      ids.push_back(v.GetString());
+    }
+  }
+  ReorderSpaces(profile->GetPrefs(), ids);
+  NotifySpacesChanged(profile);
+  ResolveJavascriptCallback(args[0],
+                            base::Value(BuildLibrarySpacesSnapshot(profile)));
+}
+
+void AssWebUIMessageHandler::HandleLibraryBeginDraftSpace(
+    const base::ListValue &args) {
+  if (args.empty() || !args[0].is_string()) {
+    return;
+  }
+  AllowJavascript();
+  Profile *profile = Profile::FromWebUI(web_ui());
+  if (BrowserWindowInterface *b = ResolveOwningBrowser()) {
+    BeginDraftSpace(b);
+  }
+  ResolveJavascriptCallback(args[0],
+                            base::Value(BuildLibrarySpacesSnapshot(profile)));
+}
+
+void AssWebUIMessageHandler::HandleLibraryUpdateDraftSpace(
+    const base::ListValue &args) {
+  if (args.size() < 2 || !args[0].is_string() || !args[1].is_dict()) {
+    return;
+  }
+  AllowJavascript();
+  Profile *profile = Profile::FromWebUI(web_ui());
+  base::DictValue patch = args[1].GetDict().Clone();
+  KeepDraftPicture(profile ? profile->GetPrefs() : nullptr, &patch);
+  UpdateDraftSpace(profile, patch);
+  ResolveJavascriptCallback(args[0],
+                            base::Value(BuildLibrarySpacesSnapshot(profile)));
+}
+
+void AssWebUIMessageHandler::HandleLibraryCommitDraftSpace(
+    const base::ListValue &args) {
+  if (args.empty() || !args[0].is_string()) {
+    return;
+  }
+  AllowJavascript();
+  Profile *profile = Profile::FromWebUI(web_ui());
+  base::DictValue patch;
+  if (args.size() >= 2 && args[1].is_dict()) {
+    patch = args[1].GetDict().Clone();
+  }
+  KeepDraftPicture(profile ? profile->GetPrefs() : nullptr, &patch);
+  if (BrowserWindowInterface *b = ResolveOwningBrowser()) {
+    std::string created_id;
+    CommitDraftSpace(b, patch, &created_id);
+  }
+  ResolveJavascriptCallback(args[0],
+                            base::Value(BuildLibrarySpacesSnapshot(profile)));
+}
+
+void AssWebUIMessageHandler::HandleLibraryCancelDraftSpace(
+    const base::ListValue &args) {
+  if (args.empty() || !args[0].is_string()) {
+    return;
+  }
+  AllowJavascript();
+  Profile *profile = Profile::FromWebUI(web_ui());
+  if (BrowserWindowInterface *b = ResolveOwningBrowser()) {
+    CancelDraftSpace(b);
   }
   ResolveJavascriptCallback(args[0],
                             base::Value(BuildLibrarySpacesSnapshot(profile)));
 }
 
 void AssWebUIMessageHandler::HandleLibraryMoveTabToSpace(
-    const base::ListValue& args) {
+    const base::ListValue &args) {
   if (args.size() < 2 || !args[0].is_string() || !args[1].is_dict()) {
     return;
   }
   AllowJavascript();
-  Profile* profile = Profile::FromWebUI(web_ui());
-  BrowserWindowInterface* b = ResolveOwningBrowser();
+  Profile *profile = Profile::FromWebUI(web_ui());
+  BrowserWindowInterface *b = ResolveOwningBrowser();
   if (!profile || !profile->GetPrefs() || profile->IsOffTheRecord() || !b ||
       !b->GetTabStripModel()) {
     RejectJavascriptCallback(args[0], base::Value("unavailable"));
     return;
   }
   std::optional<int> idx = args[1].GetDict().FindInt("index");
-  const std::string* pin_id = args[1].GetDict().FindString("pinId");
-  const std::string* space_id = args[1].GetDict().FindString("spaceId");
-  TabStripModel* model = b->GetTabStripModel();
+  const std::string *pin_id = args[1].GetDict().FindString("pinId");
+  const std::string *space_id = args[1].GetDict().FindString("spaceId");
+  TabStripModel *model = b->GetTabStripModel();
   if (!space_id) {
     RejectJavascriptCallback(args[0], base::Value("invalid arguments"));
     return;
@@ -2626,9 +3243,9 @@ void AssWebUIMessageHandler::HandleLibraryMoveTabToSpace(
   if (pin_id && !pin_id->empty() && (!idx || *idx < 0)) {
     base::ListValue items = LoadPinnedItems(profile->GetPrefs());
     bool moved = false;
-    for (base::Value& pv : items) {
-      base::DictValue* d = pv.GetIfDict();
-      const std::string* id = d ? d->FindString("id") : nullptr;
+    for (base::Value &pv : items) {
+      base::DictValue *d = pv.GetIfDict();
+      const std::string *id = d ? d->FindString("id") : nullptr;
       if (id && *id == *pin_id) {
         d->Set("spaceId", target_space);
         moved = true;
@@ -2637,6 +3254,7 @@ void AssWebUIMessageHandler::HandleLibraryMoveTabToSpace(
     }
     if (moved) {
       SavePinnedItems(profile->GetPrefs(), items);
+      NotifySpacesChanged(profile);
     }
     ResolveJavascriptCallback(args[0],
                               base::Value(BuildLibrarySpacesSnapshot(profile)));
@@ -2646,23 +3264,40 @@ void AssWebUIMessageHandler::HandleLibraryMoveTabToSpace(
     RejectJavascriptCallback(args[0], base::Value("invalid arguments"));
     return;
   }
+  if (content::WebContents *wc = model->GetWebContentsAt(*idx)) {
+    const std::string pid = GetTabPinId(wc);
+    if (!pid.empty()) {
+      RemovePinnedItem(profile->GetPrefs(), pid);
+      SetTabPinId(wc, "");
+    }
+    if (model->IsTabPinned(*idx)) {
+      model->SetTabPinned(*idx, false);
+      const int updated = model->GetIndexOfWebContents(wc);
+      if (updated == TabStripModel::kNoTab) {
+        RejectJavascriptCallback(args[0], base::Value("tab closed"));
+        return;
+      }
+      idx = updated;
+    }
+  }
   MoveOrAssignTabToSpace(b, *idx, target_space,
                          /*override_navigate_url=*/nullptr,
                          /*switch_space=*/false);
+  NotifySpacesChanged(profile);
   ResolveJavascriptCallback(args[0],
                             base::Value(BuildLibrarySpacesSnapshot(profile)));
 }
 
 void AssWebUIMessageHandler::HandleLibraryCloseTab(
-    const base::ListValue& args) {
+    const base::ListValue &args) {
   if (args.size() < 2 || !args[0].is_string() || !args[1].is_dict()) {
     return;
   }
   AllowJavascript();
-  Profile* profile = Profile::FromWebUI(web_ui());
-  BrowserWindowInterface* b = ResolveOwningBrowser();
+  Profile *profile = Profile::FromWebUI(web_ui());
+  BrowserWindowInterface *b = ResolveOwningBrowser();
   std::optional<int> idx = args[1].GetDict().FindInt("index");
-  const std::string* pin_id = args[1].GetDict().FindString("pinId");
+  const std::string *pin_id = args[1].GetDict().FindString("pinId");
   if (pin_id && !pin_id->empty() && (!idx || *idx < 0)) {
     if (profile && !profile->IsOffTheRecord() && profile->GetPrefs()) {
       RemovePinnedItem(profile->GetPrefs(), *pin_id);
@@ -2673,10 +3308,10 @@ void AssWebUIMessageHandler::HandleLibraryCloseTab(
   }
   if (b && b->GetTabStripModel() && idx && *idx >= 0 &&
       *idx < b->GetTabStripModel()->count()) {
-    TabStripModel* model = b->GetTabStripModel();
+    TabStripModel *model = b->GetTabStripModel();
+    content::WebContents *closing_wc = model->GetWebContentsAt(*idx);
     if (model->IsTabPinned(*idx) && profile && !profile->IsOffTheRecord() &&
         profile->GetPrefs()) {
-      content::WebContents* closing_wc = model->GetWebContentsAt(*idx);
       const std::string active_space =
           NormalizeSpaceId(profile->GetPrefs()->GetString(kPrefActiveSpace));
       if (closing_wc) {
@@ -2689,24 +3324,69 @@ void AssWebUIMessageHandler::HandleLibraryCloseTab(
                                  EncodeFaviconDataUrl(closing_wc));
         }
       }
-      if (model->count() <= 1) {
-        NavigateParams np(b, GURL("ass://start"),
-                          ui::PAGE_TRANSITION_AUTO_TOPLEVEL);
-        np.disposition = WindowOpenDisposition::NEW_BACKGROUND_TAB;
-        Navigate(&np);
-      }
     }
-    model->CloseWebContentsAt(*idx, TabCloseTypes::CLOSE_USER_GESTURE);
+    // Never let closing the last non-blank tab from Library close the window
+    // or silently jump into another Space: ensure a Start tab in this Space.
+    if (profile && !profile->IsOffTheRecord() && profile->GetPrefs() &&
+        closing_wc) {
+      const std::string active_space =
+          NormalizeSpaceId(profile->GetPrefs()->GetString(kPrefActiveSpace));
+      const std::string tab_space =
+          GetOrAssignTabSpace(closing_wc, active_space);
+      int remaining_in_space = 0;
+      for (int i = 0; i < model->count(); ++i) {
+        if (i == *idx || model->IsTabPinned(i)) {
+          continue;
+        }
+        content::WebContents *wc = model->GetWebContentsAt(i);
+        if (wc && GetOrAssignTabSpace(wc, active_space) == tab_space) {
+          ++remaining_in_space;
+        }
+      }
+      if (remaining_in_space == 0 &&
+          IsAssBlankStartUrl(closing_wc->GetVisibleURL()) &&
+          !closing_wc->GetController().CanGoBack()) {
+        ResolveJavascriptCallback(
+            args[0], base::Value(BuildLibrarySpacesSnapshot(profile)));
+        return;
+      }
+      if (remaining_in_space == 0 && !model->IsTabPinned(*idx)) {
+        const int shared_start = FindSharedStartTab(model);
+        if (shared_start >= 0 && shared_start != *idx) {
+          SetTabSpace(model->GetWebContentsAt(shared_start), tab_space);
+        } else {
+          NavigateParams np(b, GURL("chrome://newtab/"),
+                            ui::PAGE_TRANSITION_AUTO_TOPLEVEL);
+          np.disposition = WindowOpenDisposition::kNewBackgroundTab;
+          Navigate(&np);
+          if (content::WebContents *created =
+                  np.navigated_or_inserted_contents) {
+            SetTabSpace(created, tab_space);
+          }
+        }
+      }
+    } else if (model->count() <= 1) {
+      NavigateParams np(b, GURL("chrome://newtab/"),
+                        ui::PAGE_TRANSITION_AUTO_TOPLEVEL);
+      np.disposition = WindowOpenDisposition::kNewBackgroundTab;
+      Navigate(&np);
+    }
+    const int close_idx =
+        closing_wc ? model->GetIndexOfWebContents(closing_wc) : *idx;
+    if (close_idx != TabStripModel::kNoTab && close_idx < model->count()) {
+      model->CloseWebContentsAt(close_idx, TabCloseTypes::CLOSE_USER_GESTURE);
+    }
   }
+  NotifySpacesChanged(profile);
   ResolveJavascriptCallback(args[0],
                             base::Value(BuildLibrarySpacesSnapshot(profile)));
 }
 
-void AssWebUIMessageHandler::HandleLibraryPeekUrl(const base::ListValue& args) {
+void AssWebUIMessageHandler::HandleLibraryPeekUrl(const base::ListValue &args) {
   if (args.empty() || !args[0].is_dict()) {
     return;
   }
-  const std::string* raw_url = args[0].GetDict().FindString("url");
+  const std::string *raw_url = args[0].GetDict().FindString("url");
   if (!raw_url || raw_url->empty()) {
     return;
   }
@@ -2714,12 +3394,12 @@ void AssWebUIMessageHandler::HandleLibraryPeekUrl(const base::ListValue& args) {
   if (!target.is_valid() || !target.SchemeIsHTTPOrHTTPS()) {
     return;
   }
-  Profile* profile = Profile::FromWebUI(web_ui());
-  BrowserWindowInterface* b = ResolveOwningBrowser();
+  Profile *profile = Profile::FromWebUI(web_ui());
+  BrowserWindowInterface *b = ResolveOwningBrowser();
   if (!b) {
     return;
   }
-  if (const std::string* sp = args[0].GetDict().FindString("spaceId");
+  if (const std::string *sp = args[0].GetDict().FindString("spaceId");
       sp && profile && !profile->IsOffTheRecord() && profile->GetPrefs()) {
     std::string normalized = NormalizeSpaceId(*sp);
     if (HasSpaceId(LoadSpacesList(profile->GetPrefs()), normalized)) {
@@ -2734,11 +3414,11 @@ void AssWebUIMessageHandler::HandleLibraryPeekUrl(const base::ListValue& args) {
 }
 
 void AssWebUIMessageHandler::HandleLibraryOpenUrlInSpace(
-    const base::ListValue& args) {
+    const base::ListValue &args) {
   if (args.empty() || !args[0].is_dict()) {
     return;
   }
-  const std::string* raw_url = args[0].GetDict().FindString("url");
+  const std::string *raw_url = args[0].GetDict().FindString("url");
   if (!raw_url || raw_url->empty()) {
     return;
   }
@@ -2747,10 +3427,10 @@ void AssWebUIMessageHandler::HandleLibraryOpenUrlInSpace(
       (!target.SchemeIsHTTPOrHTTPS() && !target.SchemeIsFile())) {
     return;
   }
-  Profile* profile = Profile::FromWebUI(web_ui());
-  BrowserWindowInterface* b = ResolveOwningBrowser();
+  Profile *profile = Profile::FromWebUI(web_ui());
+  BrowserWindowInterface *b = ResolveOwningBrowser();
   if (b && profile && !profile->IsOffTheRecord() && profile->GetPrefs()) {
-    if (const std::string* sp = args[0].GetDict().FindString("spaceId")) {
+    if (const std::string *sp = args[0].GetDict().FindString("spaceId")) {
       std::string normalized = NormalizeSpaceId(*sp);
       if (HasSpaceId(LoadSpacesList(profile->GetPrefs()), normalized)) {
         SwitchBrowserToSpace(b, normalized);
@@ -2761,11 +3441,11 @@ void AssWebUIMessageHandler::HandleLibraryOpenUrlInSpace(
   OpenUrlInOwningBrowser(target, new_tab);
 }
 
-void AssWebUIMessageHandler::HandleLibraryClose(const base::ListValue&) {
-  content::WebContents* wc = web_ui() ? web_ui()->GetWebContents() : nullptr;
-  BrowserWindowInterface* b = ResolveOwningBrowser();
+void AssWebUIMessageHandler::HandleLibraryClose(const base::ListValue &) {
+  content::WebContents *wc = web_ui() ? web_ui()->GetWebContents() : nullptr;
+  BrowserWindowInterface *b = ResolveOwningBrowser();
   if (b && b->GetTabStripModel() && wc) {
-    TabStripModel* model = b->GetTabStripModel();
+    TabStripModel *model = b->GetTabStripModel();
     const int idx = model->GetIndexOfWebContents(wc);
     if (idx != TabStripModel::kNoTab) {
       if (model->count() > 1) {
@@ -2782,16 +3462,16 @@ void AssWebUIMessageHandler::HandleLibraryClose(const base::ListValue&) {
 }
 
 void AssWebUIMessageHandler::HandleLibrarySetLayoutMode(
-    const base::ListValue& args) {
+    const base::ListValue &args) {
   if (args.empty() || !args[0].is_dict()) {
     return;
   }
-  const std::string* mode = args[0].GetDict().FindString("mode");
+  const std::string *mode = args[0].GetDict().FindString("mode");
   if (!mode || (*mode != "drawer" && *mode != "full")) {
     return;
   }
-  content::WebContents* wc = web_ui() ? web_ui()->GetWebContents() : nullptr;
-  auto* binding = wc ? static_cast<ChromeBindingUserData*>(
+  content::WebContents *wc = web_ui() ? web_ui()->GetWebContents() : nullptr;
+  auto *binding = wc ? static_cast<ChromeBindingUserData *>(
                            wc->GetUserData(kChromeBindingUserDataKey))
                      : nullptr;
   if (binding && binding->library_mode_cb) {
@@ -2799,19 +3479,19 @@ void AssWebUIMessageHandler::HandleLibrarySetLayoutMode(
   }
 }
 
-void AssWebUIMessageHandler::HandleLibrarySwipe(const base::ListValue& args) {
+void AssWebUIMessageHandler::HandleLibrarySwipe(const base::ListValue &args) {
   if (args.empty() || !args[0].is_dict()) {
     return;
   }
-  const base::DictValue& d = args[0].GetDict();
-  const std::string* action = d.FindString("action");
+  const base::DictValue &d = args[0].GetDict();
+  const std::string *action = d.FindString("action");
   if (!action || action->empty()) {
     return;
   }
   const double progress = d.FindDouble("progress").value_or(0.0);
   const double velocity = d.FindDouble("velocity").value_or(0.0);
-  content::WebContents* wc = web_ui() ? web_ui()->GetWebContents() : nullptr;
-  auto* binding = wc ? static_cast<ChromeBindingUserData*>(
+  content::WebContents *wc = web_ui() ? web_ui()->GetWebContents() : nullptr;
+  auto *binding = wc ? static_cast<ChromeBindingUserData *>(
                            wc->GetUserData(kChromeBindingUserDataKey))
                      : nullptr;
   if (binding && binding->library_swipe_cb) {
@@ -2819,13 +3499,13 @@ void AssWebUIMessageHandler::HandleLibrarySwipe(const base::ListValue& args) {
   }
 }
 
-void AssWebUIMessageHandler::FireWheelPhase(const base::DictValue& dict) {
+void AssWebUIMessageHandler::FireWheelPhase(const base::DictValue &dict) {
   if (IsJavascriptAllowed()) {
     FireWebUIListener("ass-wheel-phase", dict);
   }
 }
 
-void AssWebUIMessageHandler::FireLibraryShow(const std::string& tab) {
+void AssWebUIMessageHandler::FireLibraryShow(const std::string &tab) {
   if (IsJavascriptAllowed()) {
     base::DictValue d;
     d.Set("tab", tab);
@@ -2833,16 +3513,16 @@ void AssWebUIMessageHandler::FireLibraryShow(const std::string& tab) {
   }
 }
 
-base::DictValue AssWebUIMessageHandler::BuildBookmarksSnapshot(
-    Profile* profile,
-    std::string_view query) {
+base::DictValue
+AssWebUIMessageHandler::BuildBookmarksSnapshot(Profile *profile,
+                                               std::string_view query) {
   base::DictValue out;
   base::ListValue list;
   if (profile) {
-    if (bookmarks::BookmarkModel* bm =
+    if (bookmarks::BookmarkModel *bm =
             BookmarkModelFactory::GetForBrowserContext(profile);
         bm && bm->loaded()) {
-      std::vector<const bookmarks::BookmarkNode*> nodes;
+      std::vector<const bookmarks::BookmarkNode *> nodes;
       std::string trimmed(base::TrimWhitespaceASCII(query, base::TRIM_ALL));
       if (trimmed.empty()) {
         bookmarks::GetMostRecentlyAddedEntries(bm, 120, &nodes);
@@ -2852,7 +3532,7 @@ base::DictValue AssWebUIMessageHandler::BuildBookmarksSnapshot(
             std::make_unique<std::u16string>(base::UTF8ToUTF16(trimmed));
         nodes = bookmarks::GetBookmarksMatchingProperties(bm, qf, 120);
       }
-      for (const bookmarks::BookmarkNode* node : nodes) {
+      for (const bookmarks::BookmarkNode *node : nodes) {
         if (!node || !node->is_url() || !node->url().is_valid()) {
           continue;
         }
@@ -2863,12 +3543,11 @@ base::DictValue AssWebUIMessageHandler::BuildBookmarksSnapshot(
         item.Set("title", title.empty() ? node->url().host() : title);
         item.Set("url", node->url().spec());
         item.Set("host", node->url().host());
-        std::string folder = node->parent()
-                                 ? SanitizeChromeText(
-                                       base::UTF16ToUTF8(
-                                           node->parent()->GetTitle()),
-                                       48)
-                                 : std::string();
+        std::string folder =
+            node->parent()
+                ? SanitizeChromeText(
+                      base::UTF16ToUTF8(node->parent()->GetTitle()), 48)
+                : std::string();
         item.Set("folder", folder);
         const std::string fav2 = BuildFavicon2Url(profile, node->url());
         if (!fav2.empty()) {
@@ -2882,27 +3561,26 @@ base::DictValue AssWebUIMessageHandler::BuildBookmarksSnapshot(
   return out;
 }
 
-void AssWebUIMessageHandler::HandleBookmarksList(const base::ListValue& args) {
+void AssWebUIMessageHandler::HandleBookmarksList(const base::ListValue &args) {
   if (args.empty() || !args[0].is_string()) {
     return;
   }
   AllowJavascript();
   std::string q;
   if (args.size() >= 2 && args[1].is_dict()) {
-    if (const std::string* raw = args[1].GetDict().FindString("query")) {
+    if (const std::string *raw = args[1].GetDict().FindString("query")) {
       q = *raw;
     }
   }
-  ResolveJavascriptCallback(
-      args[0],
-      base::Value(BuildBookmarksSnapshot(Profile::FromWebUI(web_ui()), q)));
+  ResolveJavascriptCallback(args[0], base::Value(BuildBookmarksSnapshot(
+                                         Profile::FromWebUI(web_ui()), q)));
 }
 
-void AssWebUIMessageHandler::HandleBookmarksOpen(const base::ListValue& args) {
+void AssWebUIMessageHandler::HandleBookmarksOpen(const base::ListValue &args) {
   if (args.empty() || !args[0].is_dict()) {
     return;
   }
-  const std::string* raw_url = args[0].GetDict().FindString("url");
+  const std::string *raw_url = args[0].GetDict().FindString("url");
   if (!raw_url || raw_url->empty()) {
     return;
   }
@@ -2916,22 +3594,22 @@ void AssWebUIMessageHandler::HandleBookmarksOpen(const base::ListValue& args) {
 }
 
 void AssWebUIMessageHandler::HandleBookmarksRemove(
-    const base::ListValue& args) {
+    const base::ListValue &args) {
   if (args.size() < 2 || !args[0].is_string() || !args[1].is_dict()) {
     return;
   }
   AllowJavascript();
-  Profile* profile = Profile::FromWebUI(web_ui());
-  const std::string* id_str = args[1].GetDict().FindString("id");
+  Profile *profile = Profile::FromWebUI(web_ui());
+  const std::string *id_str = args[1].GetDict().FindString("id");
   int64_t bm_id = 0;
   if (!profile || !id_str || !base::StringToInt64(*id_str, &bm_id)) {
     RejectJavascriptCallback(args[0], base::Value("invalid bookmark id"));
     return;
   }
-  if (bookmarks::BookmarkModel* bm =
+  if (bookmarks::BookmarkModel *bm =
           BookmarkModelFactory::GetForBrowserContext(profile);
       bm && bm->loaded()) {
-    if (const bookmarks::BookmarkNode* node =
+    if (const bookmarks::BookmarkNode *node =
             bookmarks::GetBookmarkNodeByID(bm, bm_id)) {
       if (!node->is_root() && !bm->is_permanent_node(node)) {
         bm->Remove(node, bookmarks::metrics::BookmarkEditSource::kUser,
@@ -2940,11 +3618,11 @@ void AssWebUIMessageHandler::HandleBookmarksRemove(
     }
   }
   std::string q;
-  if (const std::string* raw = args[1].GetDict().FindString("query")) {
+  if (const std::string *raw = args[1].GetDict().FindString("query")) {
     q = *raw;
   }
   ResolveJavascriptCallback(args[0],
                             base::Value(BuildBookmarksSnapshot(profile, q)));
 }
 
-}  // namespace ass_webui
+} // namespace ass_webui

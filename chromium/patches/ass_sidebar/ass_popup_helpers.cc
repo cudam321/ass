@@ -5,33 +5,43 @@
 
 #include "base/functional/bind.h"
 #include "base/time/time.h"
+#include "build/build_config.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_widget_host_view.h"
 #include "content/public/browser/web_contents.h"
 #include "ui/compositor/layer.h"
 #include "ui/compositor/scoped_layer_animation_settings.h"
+#include "ui/gfx/animation/animation.h"
 #include "ui/gfx/animation/tween.h"
-#include "ui/gfx/geometry/transform.h"
-#include "ui/gfx/geometry/transform_util.h"
 #include "ui/views/view.h"
+
+#if BUILDFLAG(IS_MAC)
+#include "chrome/browser/ass_sidebar/ass_peek_mac.h"
+#endif
 
 namespace ass_sidebar {
 
 namespace {
 constexpr base::TimeDelta kFallbackRevealDelay = base::Milliseconds(160);
-constexpr base::TimeDelta kFadeInDuration = base::Milliseconds(130);
-}  // namespace
+} // namespace
 
-void ApplyWebContentsBackground(content::WebContents* wc, SkColor color) {
+void ApplyWebContentsBackground(content::WebContents *wc, SkColor color) {
   if (!wc) {
     return;
   }
   wc->SetPageBaseBackgroundColor(color);
-  if (content::RenderWidgetHostView* rwhv = wc->GetRenderWidgetHostView()) {
+  ApplyWebContentsBackingColor(wc, color);
+}
+
+void ApplyWebContentsBackingColor(content::WebContents *wc, SkColor color) {
+  if (!wc) {
+    return;
+  }
+  if (content::RenderWidgetHostView *rwhv = wc->GetRenderWidgetHostView()) {
     rwhv->SetBackgroundColor(color);
   }
-  if (content::RenderFrameHost* rfh = wc->GetPrimaryMainFrame()) {
-    if (content::RenderWidgetHostView* rwhv = rfh->GetView()) {
+  if (content::RenderFrameHost *rfh = wc->GetPrimaryMainFrame()) {
+    if (content::RenderWidgetHostView *rwhv = rfh->GetView()) {
       rwhv->SetBackgroundColor(color);
     }
   }
@@ -40,28 +50,42 @@ void ApplyWebContentsBackground(content::WebContents* wc, SkColor color) {
 AssPopupRevealHelper::AssPopupRevealHelper() = default;
 AssPopupRevealHelper::~AssPopupRevealHelper() { Reset(); }
 
-void AssPopupRevealHelper::Prepare(views::View* root_view,
-                                   views::Widget* parent_widget,
-                                   views::View* scale_target) {
+void AssPopupRevealHelper::Prepare(views::View *root_view,
+                                   views::Widget *parent_widget,
+                                   views::View *scale_target) {
+  RevealConfig cfg;
+  cfg.scale_target = scale_target;
+  Prepare(root_view, parent_widget, cfg);
+}
+
+void AssPopupRevealHelper::Prepare(views::View *root_view,
+                                   views::Widget *parent_widget,
+                                   const RevealConfig &config) {
   Reset();
   root_view_ = root_view;
-  scale_target_ = scale_target;
+  config_ = config;
   if (parent_widget) {
     parent_active_lock_ = parent_widget->LockPaintAsActive();
   }
+  // Never call SetTransform(scale) on a views::View containing a WebView:
+  // on macOS, NativeViewHostMac clips its Cocoa NSView to the scaled bounds and
+  // does not re-expand when the ui::Layer transform animates back to identity
+  // (producing a permanent right/bottom inset). Instead, fade the NSWindow
+  // atomically so Liquid Glass, drop shadow, Views, and WebView reveal as one
+  // edge-to-edge surface.
   if (root_view_) {
     if (!root_view_->layer()) {
       root_view_->SetPaintToLayer();
     }
     root_view_->layer()->SetFillsBoundsOpaquely(false);
-    root_view_->layer()->SetOpacity(0.0f);
-  }
-  if (scale_target_ && scale_target_->layer()) {
-    const gfx::Rect bounds = scale_target_->GetLocalBounds();
-    if (!bounds.IsEmpty()) {
-      scale_target_->layer()->SetTransform(
-          gfx::GetScaleTransform(bounds.CenterPoint(), 0.985f));
+#if BUILDFLAG(IS_MAC)
+    root_view_->layer()->SetOpacity(1.0f);
+    if (views::Widget* w = root_view_->GetWidget()) {
+      SetWindowAlphaMac(w->GetNativeWindow(), 0.0f, 0);
     }
+#else
+    root_view_->layer()->SetOpacity(0.0f);
+#endif
   }
   fallback_timer_.Start(FROM_HERE, kFallbackRevealDelay,
                         base::BindOnce(&AssPopupRevealHelper::RevealNow,
@@ -73,31 +97,43 @@ void AssPopupRevealHelper::OnFirstVisualPaint() { RevealNow(); }
 void AssPopupRevealHelper::Reset() {
   fallback_timer_.Stop();
   root_view_ = nullptr;
-  scale_target_ = nullptr;
+  config_ = RevealConfig{};
   parent_active_lock_.reset();
   revealed_ = false;
 }
 
 void AssPopupRevealHelper::RevealNow() {
   fallback_timer_.Stop();
-  if (revealed_ || !root_view_ || !root_view_->layer()) {
+  if (revealed_ || !root_view_) {
     return;
   }
   revealed_ = true;
-  {
-    ui::Layer* layer = root_view_->layer();
-    ui::ScopedLayerAnimationSettings settings(layer->GetAnimator());
-    settings.SetTransitionDuration(kFadeInDuration);
-    settings.SetTweenType(gfx::Tween::FAST_OUT_SLOW_IN);
-    layer->SetOpacity(1.0f);
+  const bool rich = gfx::Animation::ShouldRenderRichAnimation();
+  const base::TimeDelta dur =
+      config_.instant_reveal
+          ? base::Milliseconds(0)
+          : (rich ? config_.duration : base::Milliseconds(120));
+
+#if BUILDFLAG(IS_MAC)
+  if (views::Widget* w = root_view_->GetWidget()) {
+    SetWindowAlphaMac(w->GetNativeWindow(), 1.0f,
+                      static_cast<int>(dur.InMilliseconds()));
+    return;
   }
-  if (scale_target_ && scale_target_->layer()) {
-    ui::Layer* card_layer = scale_target_->layer();
-    ui::ScopedLayerAnimationSettings settings(card_layer->GetAnimator());
-    settings.SetTransitionDuration(kFadeInDuration);
-    settings.SetTweenType(gfx::Tween::FAST_OUT_SLOW_IN);
-    card_layer->SetTransform(gfx::Transform());
+#endif
+
+  if (!root_view_->layer()) {
+    return;
   }
+  if (dur.is_zero()) {
+    root_view_->layer()->SetOpacity(1.0f);
+    return;
+  }
+  ui::Layer* layer = root_view_->layer();
+  ui::ScopedLayerAnimationSettings settings(layer->GetAnimator());
+  settings.SetTransitionDuration(dur);
+  settings.SetTweenType(gfx::Tween::EASE_OUT_3);
+  layer->SetOpacity(1.0f);
 }
 
-}  // namespace ass_sidebar
+} // namespace ass_sidebar

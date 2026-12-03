@@ -117,6 +117,15 @@ class AssWebUIMessageHandler
   void HandleResetTheme(const base::ListValue& args);
   void HandleGetSettings(const base::ListValue& args);
   void HandleSetSettings(const base::ListValue& args);
+  void HandleSyncNow(const base::ListValue& args);
+  void OnSyncNowDone(std::string callback_id, base::DictValue result);
+  void HandleSyncCreateLocalPair(const base::ListValue& args);
+  void HandleSyncImportLocalPair(const base::ListValue& args);
+  void HandleSyncPqPairStart(const base::ListValue& args);
+  void HandleSyncPqPairRespond(const base::ListValue& args);
+  void HandleSyncPqPairFinish(const base::ListValue& args);
+  void HandleUpdaterCheck(const base::ListValue& args);
+  void OnUpdaterCheckDone(std::string callback_id, base::DictValue result);
   void HandleStopAllAgents(const base::ListValue& args);
   void HandleGetAgentAuditLog(const base::ListValue& args);
   void HandleExportBundle(const base::ListValue& args);
@@ -140,6 +149,7 @@ class AssWebUIMessageHandler
 
   void PushThemeUpdate();
   void PushStartPrefsUpdate();
+  void PushStartBlend(const base::DictValue& blend);
   void PushSettingsUpdate();
   void PushHistoryChanged();
   void PushSpacesChanged();
@@ -183,6 +193,11 @@ class AssWebUIMessageHandler
   void HandleLibraryActivateTab(const base::ListValue& args);
   void HandleLibraryActivatePin(const base::ListValue& args);
   void HandleLibraryCreateSpace(const base::ListValue& args);
+  void HandleLibraryReorderSpaces(const base::ListValue& args);
+  void HandleLibraryBeginDraftSpace(const base::ListValue& args);
+  void HandleLibraryUpdateDraftSpace(const base::ListValue& args);
+  void HandleLibraryCommitDraftSpace(const base::ListValue& args);
+  void HandleLibraryCancelDraftSpace(const base::ListValue& args);
   void HandleLibraryMoveTabToSpace(const base::ListValue& args);
   void HandleLibraryCloseTab(const base::ListValue& args);
   void HandleLibraryPeekUrl(const base::ListValue& args);

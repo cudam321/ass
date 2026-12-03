@@ -175,22 +175,199 @@ def main() -> None:
     )
 
     # 2c. Strip dangerous release command-line switches at earliest startup in
-    # ChromeMainDelegate::BasicStartupComplete before Chromium consumes them.
+    # ChromeMainDelegate::BasicStartupComplete before Chromium consumes them,
+    # and enforce Ass zero-phone-home / memory / idle wakeup defaults.
     main_delegate = os.path.join(src, "chrome", "app", "chrome_main_delegate.cc")
+    patch_once(
+        main_delegate,
+        "#include <string_view>",
+        "#include <string>\n",
+        "#include <string>\n#include <string_view>\n",
+    )
     patch_once(
         main_delegate,
         '#include "base/environment.h"',
         '#include "base/command_line.h"',
-        '#include <string_view>\n\n#include "base/command_line.h"\n#include "base/environment.h"',
+        '#include "base/command_line.h"\n#include "base/environment.h"',
     )
+    _ass_wave4_defaults = """    // Ass shipping privacy and Chrome-Stable-parity defaults:
+    // - Exclude Chromium's unshipped QA fieldtrial_testing_config.json (just like
+    //   Google Chrome Stable & Brave), so all security/memory-safety/V8/UX
+    //   defaults (PartitionAlloc UAF quarantine, BackupRefPtr, AdvancedChecks,
+    //   HangWatcher, SpareRendererForSitePerProcess, SkiaGraphite, V8) run at
+    //   exact Chrome 158 Stable defaults without Canary/QA overrides.
+    // - Disable only Google-proprietary services/telemetry and unused stock
+    //   Chrome top-toolbar WebUIs replaced by Ass's sidebar.
+    for (std::string_view sw : {
+             "no-default-browser-check",
+             "no-pings",
+             "disable-background-networking",
+             "disable-component-update",
+             "disable-domain-reliability",
+             "disable-sync",
+             "disable-default-apps",
+             "disable-chrome-login-prompt",
+             "disable-stack-profiler",
+             "disable-field-trial-config",
+         }) {
+      if (!ass_cmd->HasSwitch(sw)) {
+        ass_cmd->AppendSwitch(sw);
+      }
+    }
+    if (!ass_cmd->HasSwitch("allow-browser-signin")) {
+      ass_cmd->AppendSwitchASCII("allow-browser-signin", "false");
+    }
+    std::string ass_disabled = ass_cmd->GetSwitchValueASCII("disable-features");
+    for (std::string_view feat : {
+             "AimEnabled",
+             "AimServerEligibilityEnabled",
+             "AimServerRequestOnStartupEnabled",
+             "AimEligibilityComponentExtension",
+             "PreconnectToSearch",
+             "SearchWarmup",
+             "NetworkTimeServiceQuerying",
+             "OptimizationHints",
+             "OptimizationGuideModelDownloading",
+             "ContextualTasks",
+             "ContextualTasksCookiePrefetch",
+             "ApiContextualTasksPrivate",
+             "AutofillServerCommunication",
+             "LensOverlay",
+             "WhatsNewUI",
+             "ShoppingList",
+             "GlobalMediaControlsCastStartStop",
+             "PreloadTopChromeWebUI",
+             "WebUIOmniboxPopup",
+             "WebUIOmniboxAimPopup",
+             "InitialWebUI",
+             "WebUIReloadButton",
+             "WebUIToolbar",
+             "WebUILocationBar",
+             "Prewarm",
+             "PrewarmServiceWorkerRegistrationForDSE",
+             "ApiGlicPrivate",
+             "Glic",
+             "NtpComponentExtension",
+         }) {
+      if (ass_disabled.empty()) {
+        ass_disabled.assign(feat);
+      } else {
+        bool seen = false;
+        size_t start = 0;
+        while (start <= ass_disabled.size()) {
+          size_t comma = ass_disabled.find(',', start);
+          if (comma == std::string::npos) {
+            comma = ass_disabled.size();
+          }
+          std::string_view tok =
+              std::string_view(ass_disabled).substr(start, comma - start);
+          size_t cut = tok.find_first_of(":<");
+          if (tok.substr(0, cut) == feat) {
+            seen = true;
+            break;
+          }
+          if (comma == ass_disabled.size()) {
+            break;
+          }
+          start = comma + 1;
+        }
+        if (!seen) {
+          if (ass_disabled.back() != ',') {
+            ass_disabled.push_back(',');
+          }
+          ass_disabled.append(feat);
+        }
+      }
+    }
+    if (!ass_disabled.empty()) {
+      ass_cmd->RemoveSwitch("disable-features");
+      ass_cmd->AppendSwitchASCII("disable-features", ass_disabled);
+    }
+    std::string ass_enabled = ass_cmd->GetSwitchValueASCII("enable-features");
+    for (std::string_view feat : {
+             "CertificateTransparencyAskBeforeEnabling",
+             "PartitionAllocMemoryReclaimer:interval/8s/mode/only-when-unprovisioning",
+             "PartitionAllocSortSmallerSlotSpanFreeLists",
+             "PartitionAllocStraightenLargerSlotSpanFreeLists",
+         }) {
+      const size_t feat_cut = feat.find_first_of(":<");
+      const std::string_view feat_name = feat.substr(0, feat_cut);
+      if (ass_enabled.empty()) {
+        ass_enabled.assign(feat);
+      } else {
+        bool seen = false;
+        size_t start = 0;
+        while (start <= ass_enabled.size()) {
+          size_t comma = ass_enabled.find(',', start);
+          if (comma == std::string::npos) {
+            comma = ass_enabled.size();
+          }
+          std::string_view tok =
+              std::string_view(ass_enabled).substr(start, comma - start);
+          size_t cut = tok.find_first_of(":<");
+          if (tok.substr(0, cut) == feat_name) {
+            seen = true;
+            break;
+          }
+          if (comma == ass_enabled.size()) {
+            break;
+          }
+          start = comma + 1;
+        }
+        if (!seen) {
+          if (ass_enabled.back() != ',') {
+            ass_enabled.push_back(',');
+          }
+          ass_enabled.append(feat);
+        }
+      }
+    }
+    if (!ass_enabled.empty()) {
+      ass_cmd->RemoveSwitch("enable-features");
+      ass_cmd->AppendSwitchASCII("enable-features", ass_enabled);
+    }"""
+    _old_md_end = """    if (!ass_allow_remote_debug) {
+      ass_cmd->RemoveSwitch("remote-debugging-port");
+      ass_cmd->RemoveSwitch("remote-debugging-pipe");
+      ass_cmd->RemoveSwitch("remote-allow-origins");
+    }
+  }"""
+    _new_md_end = """    if (!ass_allow_remote_debug) {
+      ass_cmd->RemoveSwitch("remote-debugging-port");
+      ass_cmd->RemoveSwitch("remote-debugging-pipe");
+      ass_cmd->RemoveSwitch("remote-allow-origins");
+    }
+""" + _ass_wave4_defaults + """
+  }"""
+    if os.path.exists(main_delegate):
+        with open(main_delegate, "r", encoding="utf-8") as f:
+            _md_txt = f.read()
+        _changed = False
+        if "Ass shipping privacy and Chrome-Stable-parity defaults" not in _md_txt and _old_md_end in _md_txt:
+            _md_txt = _md_txt.replace(_old_md_end, _new_md_end, 1)
+            _changed = True
+        if "ass_disabled.data() + start" in _md_txt:
+            _md_txt = _md_txt.replace(
+                "          std::string_view tok(ass_disabled.data() + start, comma - start);",
+                "          std::string_view tok =\n              std::string_view(ass_disabled).substr(start, comma - start);",
+                1,
+            )
+            _changed = True
+        if _changed:
+            with open(main_delegate, "w", encoding="utf-8") as f:
+                f.write(_md_txt)
     patch_once(
         main_delegate,
-        "Ass release switch sanitization",
+        "Ass shipping privacy and Chrome-Stable-parity defaults",
         """std::optional<int> ChromeMainDelegate::BasicStartupComplete() {
+  crash_reporter::InitializeCrashKeys();
+
 #if BUILDFLAG(IS_CHROMEOS)
   ash::BootTimesRecorder::Get()->SaveChromeMainStats();
 #endif""",
         """std::optional<int> ChromeMainDelegate::BasicStartupComplete() {
+  crash_reporter::InitializeCrashKeys();
+
 #if BUILDFLAG(IS_CHROMEOS)
   ash::BootTimesRecorder::Get()->SaveChromeMainStats();
 #endif
@@ -223,7 +400,149 @@ def main() -> None:
       ass_cmd->RemoveSwitch("remote-debugging-pipe");
       ass_cmd->RemoveSwitch("remote-allow-origins");
     }
+""" + _ass_wave4_defaults + """
   }""",
+    )
+
+    # 2d. Suppress internal component updater background/on-demand pings to
+    # update.googleapis.com when --disable-component-update is active (leaving
+    # explicit user Chrome Web Store installs in WebstoreInstaller untouched).
+    comp_cfg = os.path.join(
+        src,
+        "chrome",
+        "browser",
+        "component_updater",
+        "chrome_component_updater_configurator.cc",
+    )
+    patch_once(
+        comp_cfg,
+        '#include "base/command_line.h"',
+        '#include "base/check.h"\n',
+        '#include "base/check.h"\n#include "base/command_line.h"\n',
+    )
+    patch_once(
+        comp_cfg,
+        "Ass: honor --disable-component-update",
+        """std::vector<GURL> ChromeConfigurator::UpdateUrl() const {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  return configurator_impl_.UpdateUrl();
+}
+
+std::vector<GURL> ChromeConfigurator::PingUrl() const {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  return configurator_impl_.PingUrl();
+}""",
+        """std::vector<GURL> ChromeConfigurator::UpdateUrl() const {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  // Ass: honor --disable-component-update for on-demand/internal components.
+  if (base::CommandLine::ForCurrentProcess()->HasSwitch(
+          "disable-component-update")) {
+    return {};
+  }
+  return configurator_impl_.UpdateUrl();
+}
+
+std::vector<GURL> ChromeConfigurator::PingUrl() const {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (base::CommandLine::ForCurrentProcess()->HasSwitch(
+          "disable-component-update")) {
+    return {};
+  }
+  return configurator_impl_.PingUrl();
+}""",
+    )
+
+    # 2e. Suppress unsolicited background accounts.google.com/ListAccounts calls
+    # when browser sign-in (kSigninAllowed) is disabled (web page Google login
+    # uses normal Blink/NetworkService HTTP cookies and stays intact).
+    gaia_cookie_cc = os.path.join(
+        src,
+        "components",
+        "signin",
+        "internal",
+        "identity_manager",
+        "gaia_cookie_manager_service.cc",
+    )
+    patch_once(
+        gaia_cookie_cc,
+        "Ass: skip background /ListAccounts when browser sign-in is disabled",
+        """signin::AccountsInCookieJarInfo GaiaCookieManagerService::ListAccounts() {
+  if (list_accounts_stale_) {
+    // `ListAccounts()` doesn't mean a change has happened that requires adding
+    // a new /ListAccounts request even if there is one in-flight.
+    // Only trigger a request, if none is ongoing.
+    if (!std::ranges::contains(requests_, LIST_ACCOUNTS,
+                               &GaiaCookieRequest::request_type)) {
+      TriggerListAccounts();
+    }
+  }
+
+  return CreateAccountsInCookieJarInfo();
+}
+
+signin::AccountsInCookieJarInfo
+GaiaCookieManagerService::GetCachedListAccounts() {
+  return CreateAccountsInCookieJarInfo();
+}
+
+void GaiaCookieManagerService::TriggerListAccounts() {""",
+        """signin::AccountsInCookieJarInfo GaiaCookieManagerService::ListAccounts() {
+  // Ass: skip background /ListAccounts when browser sign-in is disabled.
+  if (auto* ass_prefs = signin_client_->GetPrefs();
+      ass_prefs && ass_prefs->FindPreference(prefs::kSigninAllowed) &&
+      !ass_prefs->GetBoolean(prefs::kSigninAllowed)) {
+    return CreateAccountsInCookieJarInfo();
+  }
+  if (list_accounts_stale_) {
+    // `ListAccounts()` doesn't mean a change has happened that requires adding
+    // a new /ListAccounts request even if there is one in-flight.
+    // Only trigger a request, if none is ongoing.
+    if (!std::ranges::contains(requests_, LIST_ACCOUNTS,
+                               &GaiaCookieRequest::request_type)) {
+      TriggerListAccounts();
+    }
+  }
+
+  return CreateAccountsInCookieJarInfo();
+}
+
+signin::AccountsInCookieJarInfo
+GaiaCookieManagerService::GetCachedListAccounts() {
+  return CreateAccountsInCookieJarInfo();
+}
+
+void GaiaCookieManagerService::TriggerListAccounts() {
+  if (auto* ass_prefs = signin_client_->GetPrefs();
+      ass_prefs && ass_prefs->FindPreference(prefs::kSigninAllowed) &&
+      !ass_prefs->GetBoolean(prefs::kSigninAllowed)) {
+    return;
+  }""",
+    )
+
+    # 2f. Disable unbranded Chromium CQ StackSamplingProfiler by default so it
+    # does not burn 10Hz-40Hz idle wakeups and suspend renderer threads during
+    # normal use unless --start-stack-profiler is explicitly passed.
+    profiler_cfg_cc = os.path.join(
+        src,
+        "chrome",
+        "common",
+        "profiler",
+        "thread_profiler_configuration.cc",
+    )
+    patch_once(
+        profiler_cfg_cc,
+        "Ass: require explicit --start-stack-profiler",
+        """  const base::CommandLine* command_line =
+      base::CommandLine::ForCurrentProcess();
+  if (command_line->HasSwitch(switches::kDisableStackProfiler))
+    return {std::nullopt, std::nullopt};""",
+        """  const base::CommandLine* command_line =
+      base::CommandLine::ForCurrentProcess();
+  // Ass: require explicit --start-stack-profiler so unbranded CQ builds do
+  // not run 10Hz-40Hz background thread suspension on every launch.
+  if (!command_line->HasSwitch(switches::kStartStackProfiler) ||
+      command_line->HasSwitch(switches::kDisableStackProfiler))
+    return {std::nullopt, std::nullopt};""",
     )
 
     # 3. GN dependencies (cycle-free modular targets).
@@ -365,14 +684,14 @@ base::WeakPtr<content::NavigationHandle> Navigate(NavigateParams* params) {""",
         browser_client,
         "ass_webui::AssShieldThrottle::MaybeCreate(",
         """  if (auto glic_throttle = glic::GlicURLLoaderThrottle::MaybeCreate(
-          browser_context, wc_getter, frame_tree_node_id, request)) {
+          profile, wc_getter, frame_tree_node_id, request)) {
     result.push_back(std::move(glic_throttle));
   }
 
   return result;
 }""",
         """  if (auto glic_throttle = glic::GlicURLLoaderThrottle::MaybeCreate(
-          browser_context, wc_getter, frame_tree_node_id, request)) {
+          profile, wc_getter, frame_tree_node_id, request)) {
     result.push_back(std::move(glic_throttle));
   }
 
@@ -414,21 +733,21 @@ base::WeakPtr<content::NavigationHandle> Navigate(NavigateParams* params) {""",
         browser_client,
         "ass_webui::AssShieldProxyingURLLoaderFactory::MaybeProxyRequest(",
         """  if (type == URLLoaderFactoryType::kDocumentSubResource) {
+    contextual_tasks::ContextualTasksSubresourceProxyingURLLoaderFactory::
+        MaybeProxyRequest(browser_context, isolation_info, factory_builder);
     glic::GlicSubresourceProxyingURLLoaderFactory::MaybeProxyRequest(
         frame, factory_builder);
-  }
-
-  MaybeSetTargetNetwork(GetBoundNetworkFromRenderFrameHost(frame),""",
+  }""",
         """  if (type == URLLoaderFactoryType::kDocumentSubResource) {
+    contextual_tasks::ContextualTasksSubresourceProxyingURLLoaderFactory::
+        MaybeProxyRequest(browser_context, isolation_info, factory_builder);
     glic::GlicSubresourceProxyingURLLoaderFactory::MaybeProxyRequest(
         frame, factory_builder);
   }
 
   ass_webui::AssShieldProxyingURLLoaderFactory::MaybeProxyRequest(
       browser_context, frame, type, request_initiator, isolation_info,
-      factory_builder);
-
-  MaybeSetTargetNetwork(GetBoundNetworkFromRenderFrameHost(frame),""",
+      factory_builder);""",
     )
 
     # 6. Register AssSidebarView and AssWebUIController profile prefs.
@@ -815,12 +1134,29 @@ base::WeakPtr<content::NavigationHandle> Navigate(NavigateParams* params) {""",
         """    views().multi_contents_view->SetBackgroundRadii(content_corners);
   }
   // Ass rounded inset viewport frame
-  if (ass_sidebar_active && !is_fullscreen(layout_data_->window_state)) {
+  const bool ass_sidebar_active =
+      IsParentedTo(views().ass_sidebar_view, views().browser_view) &&
+      views().ass_sidebar_view->GetVisible();
+  const bool ass_content_fs =
+      views().ass_sidebar_view && views().ass_sidebar_view->GetID() == 3;
+  if (ass_sidebar_active && !ass_content_fs) {
     views().multi_contents_view->SetBackgroundRadii(gfx::RoundedCornersF(10.0f));
   } else if (!in_glass_mode()) {
     views().multi_contents_view->SetBackgroundRadii(gfx::RoundedCornersF());
   }""",
     )
+    with open(tabbed_layout_cc, "r", encoding="utf-8") as f:
+        _tl_rad = f.read()
+    _old_rad = """  if (ass_sidebar_active && !is_fullscreen(layout_data_->window_state)) {
+    views().multi_contents_view->SetBackgroundRadii(gfx::RoundedCornersF(10.0f));"""
+    _new_rad = """  const bool ass_content_fs =
+      views().ass_sidebar_view && views().ass_sidebar_view->GetID() == 3;
+  if (ass_sidebar_active && !ass_content_fs) {
+    views().multi_contents_view->SetBackgroundRadii(gfx::RoundedCornersF(10.0f));"""
+    if _old_rad in _tl_rad:
+        _tl_rad = _tl_rad.replace(_old_rad, _new_rad, 1)
+        with open(tabbed_layout_cc, "w", encoding="utf-8") as f:
+            f.write(_tl_rad)
 
     # 9. macOS native titlebar transparency, hidden window title, 38px traffic-light
     # centering, and unified Ass chrome frame painting (eliminates bright white
@@ -880,15 +1216,12 @@ base::WeakPtr<content::NavigationHandle> Navigate(NavigateParams* params) {""",
         '#include "chrome/browser/ui/views/frame/browser_view.h"',
         '#include "chrome/browser/ui/views/frame/browser_view.h"\n#include "chrome/browser/ass_sidebar/ass_sidebar_view.h"',
     )
-    patch_once(
+    patch_variants(
         bfv_mac,
-        "// Ass: paint frame and NSWindow background with active Ass chrome token.",
-        """void BrowserFrameViewMac::OnPaint(gfx::Canvas* canvas) {
-  if (!GetBrowserView()->GetIsNormalType() &&
-      !GetBrowserView()->GetIsWebAppType()) {
-    return;
-  }""",
-        """void BrowserFrameViewMac::OnPaint(gfx::Canvas* canvas) {
+        "const SkColor bg = ass_sidebar->EffectiveChromeColor();",
+        [
+            (
+                """void BrowserFrameViewMac::OnPaint(gfx::Canvas* canvas) {
   if (!GetBrowserView()->GetIsNormalType() &&
       !GetBrowserView()->GetIsWebAppType()) {
     return;
@@ -896,7 +1229,32 @@ base::WeakPtr<content::NavigationHandle> Navigate(NavigateParams* params) {""",
 
   // Ass: paint frame and NSWindow background with active Ass chrome token.
   if (auto* ass_sidebar = GetBrowserView()->ass_sidebar_view()) {
-    const SkColor bg = ass_sidebar->palette().chrome;
+    const SkColor bg = ass_sidebar->palette().chrome;""",
+                """void BrowserFrameViewMac::OnPaint(gfx::Canvas* canvas) {
+  if (!GetBrowserView()->GetIsNormalType() &&
+      !GetBrowserView()->GetIsWebAppType()) {
+    return;
+  }
+
+  // Ass: paint frame and NSWindow background with active Ass chrome token.
+  if (auto* ass_sidebar = GetBrowserView()->ass_sidebar_view()) {
+    const SkColor bg = ass_sidebar->EffectiveChromeColor();""",
+            ),
+            (
+                """void BrowserFrameViewMac::OnPaint(gfx::Canvas* canvas) {
+  if (!GetBrowserView()->GetIsNormalType() &&
+      !GetBrowserView()->GetIsWebAppType()) {
+    return;
+  }""",
+                """void BrowserFrameViewMac::OnPaint(gfx::Canvas* canvas) {
+  if (!GetBrowserView()->GetIsNormalType() &&
+      !GetBrowserView()->GetIsWebAppType()) {
+    return;
+  }
+
+  // Ass: paint frame and NSWindow background with active Ass chrome token.
+  if (auto* ass_sidebar = GetBrowserView()->ass_sidebar_view()) {
+    const SkColor bg = ass_sidebar->EffectiveChromeColor();
     canvas->DrawColor(bg);
     if (GetWidget()) {
       if (NSWindow* window = GetWidget()->GetNativeWindow().GetNativeNSWindow()) {
@@ -913,6 +1271,8 @@ base::WeakPtr<content::NavigationHandle> Navigate(NavigateParams* params) {""",
     }
     return;
   }""",
+            ),
+        ],
     )
 
     imm_cocoa = os.path.join(
@@ -1129,6 +1489,23 @@ bool WindowFeatureController::UsesImmersiveFullscreenTabbedMode() const {
         '#include "chrome/browser/ass_sidebar/ass_peek_widget.h"',
         '#import "chrome/browser/app_controller_mac.h"',
         '#import "chrome/browser/app_controller_mac.h"\n#include "chrome/browser/ass_sidebar/ass_peek_widget.h"\n#include "chrome/browser/ass_webui/ass_webui_controller.h"',
+    )
+    patch_once(
+        app_controller_mm,
+        '#include "chrome/browser/ass_webui/ass_spaces_menu_mac.h"',
+        '#include "chrome/browser/ass_webui/ass_webui_controller.h"',
+        '#include "chrome/browser/ass_webui/ass_spaces_menu_mac.h"\n#include "chrome/browser/ass_webui/ass_webui_controller.h"',
+    )
+    patch_once(
+        app_controller_mm,
+        "ass_webui::RefreshSpacesMenu();",
+        """  _lastActiveBrowser = browser->GetWeakPtr();
+  [self setLastProfile:profile];
+}""",
+        """  _lastActiveBrowser = browser->GetWeakPtr();
+  [self setLastProfile:profile];
+  ass_webui::RefreshSpacesMenu();
+}""",
     )
     patch_once(
         app_controller_mm,
@@ -1716,6 +2093,109 @@ void ShowBookmarkManagerForNode(BrowserWindowInterface* browser,
           .Build());""",
     )
 
+    action_id_h = os.path.join(
+        src, "chrome", "browser", "ui", "actions", "chrome_action_id.h"
+    )
+    patch_once(
+        action_id_h,
+        "kActionAssToggleSidebar",
+        "  E(kActionFakePageActionForDebug, IDC_FAKE_PAGE_ACTION_FOR_DEBUG) \\",
+        """  E(kActionFakePageActionForDebug, IDC_FAKE_PAGE_ACTION_FOR_DEBUG) \\
+  /* Ass browser shell actions (Chromium 156 CommandActionUpdater) */ \\
+  E(kActionAssToggleSidebar, IDC_ASS_TOGGLE_SIDEBAR) \\
+  E(kActionAssCommandBar, IDC_ASS_COMMAND_BAR) \\
+  E(kActionAssCopyCleanUrl, IDC_ASS_COPY_CLEAN_URL) \\
+  E(kActionAssCopyForAi, IDC_ASS_COPY_FOR_AI) \\
+  E(kActionAssSpaceCreate, IDC_ASS_SPACE_CREATE) \\
+  E(kActionAssSpaceTheme, IDC_ASS_SPACE_THEME) \\
+  E(kActionAssSpaceRename, IDC_ASS_SPACE_RENAME) \\
+  E(kActionAssSpaceIcon, IDC_ASS_SPACE_ICON) \\
+  E(kActionAssSpaceNext, IDC_ASS_SPACE_NEXT) \\
+  E(kActionAssSpacePrev, IDC_ASS_SPACE_PREV) \\
+  E(kActionAssSpaceSelect0, IDC_ASS_SPACE_SELECT_0) \\
+  E(kActionAssSpaceSelect1, IDC_ASS_SPACE_SELECT_1) \\
+  E(kActionAssSpaceSelect2, IDC_ASS_SPACE_SELECT_2) \\
+  E(kActionAssSpaceSelect3, IDC_ASS_SPACE_SELECT_3) \\
+  E(kActionAssSpaceSelect4, IDC_ASS_SPACE_SELECT_4) \\
+  E(kActionAssSpaceSelect5, IDC_ASS_SPACE_SELECT_5) \\
+  E(kActionAssSpaceSelect6, IDC_ASS_SPACE_SELECT_6) \\
+  E(kActionAssSpaceSelect7, IDC_ASS_SPACE_SELECT_7) \\
+  E(kActionAssSpaceSelect8, IDC_ASS_SPACE_SELECT_8) \\
+  E(kActionAssSpaceSelect9, IDC_ASS_SPACE_SELECT_9) \\
+  E(kActionAssSpaceSelect10, IDC_ASS_SPACE_SELECT_10) \\
+  E(kActionAssSpaceSelect11, IDC_ASS_SPACE_SELECT_11) \\""",
+    )
+    patch_once(
+        ba_cc,
+        "kAssShellActions",
+        """              [](BrowserWindowInterface* bwi, actions::ActionItem* item,
+                 actions::ActionInvocationContext context) {
+                base::RecordAction(
+                    base::UserMetricsAction("Accel_SelectNumberedTab"));
+                if (!ass_webui::SelectSpaceTabBySlot(bwi, 0, /*last=*/true)) {
+                  chrome::SelectLastTab(bwi);
+                }
+              },
+              bwi))
+          .SetActionId(kActionSelectLastTab)
+          .Build());""",
+        """              [](BrowserWindowInterface* bwi, actions::ActionItem* item,
+                 actions::ActionInvocationContext context) {
+                base::RecordAction(
+                    base::UserMetricsAction("Accel_SelectNumberedTab"));
+                if (!ass_webui::SelectSpaceTabBySlot(bwi, 0, /*last=*/true)) {
+                  chrome::SelectLastTab(bwi);
+                }
+              },
+              bwi))
+          .SetActionId(kActionSelectLastTab)
+          .Build());
+
+  constexpr std::pair<actions::ActionId, int> kAssShellActions[] = {
+      {kActionAssToggleSidebar, IDC_ASS_TOGGLE_SIDEBAR},
+      {kActionAssCommandBar, IDC_ASS_COMMAND_BAR},
+      {kActionAssCopyCleanUrl, IDC_ASS_COPY_CLEAN_URL},
+      {kActionAssCopyForAi, IDC_ASS_COPY_FOR_AI},
+      {kActionAssSpaceCreate, IDC_ASS_SPACE_CREATE},
+      {kActionAssSpaceTheme, IDC_ASS_SPACE_THEME},
+      {kActionAssSpaceRename, IDC_ASS_SPACE_RENAME},
+      {kActionAssSpaceIcon, IDC_ASS_SPACE_ICON},
+      {kActionAssSpaceNext, IDC_ASS_SPACE_NEXT},
+      {kActionAssSpacePrev, IDC_ASS_SPACE_PREV},
+      {kActionAssSpaceSelect0, IDC_ASS_SPACE_SELECT_0},
+      {kActionAssSpaceSelect1, IDC_ASS_SPACE_SELECT_1},
+      {kActionAssSpaceSelect2, IDC_ASS_SPACE_SELECT_2},
+      {kActionAssSpaceSelect3, IDC_ASS_SPACE_SELECT_3},
+      {kActionAssSpaceSelect4, IDC_ASS_SPACE_SELECT_4},
+      {kActionAssSpaceSelect5, IDC_ASS_SPACE_SELECT_5},
+      {kActionAssSpaceSelect6, IDC_ASS_SPACE_SELECT_6},
+      {kActionAssSpaceSelect7, IDC_ASS_SPACE_SELECT_7},
+      {kActionAssSpaceSelect8, IDC_ASS_SPACE_SELECT_8},
+      {kActionAssSpaceSelect9, IDC_ASS_SPACE_SELECT_9},
+      {kActionAssSpaceSelect10, IDC_ASS_SPACE_SELECT_10},
+      {kActionAssSpaceSelect11, IDC_ASS_SPACE_SELECT_11},
+  };
+  for (const auto& [action_id, cmd_id] : kAssShellActions) {
+    root_action_item_->AddChild(
+        actions::ActionItem::Builder(
+            base::BindRepeating(
+                [](BrowserWindowInterface* bwi, int target_cmd,
+                   actions::ActionItem* item,
+                   actions::ActionInvocationContext context) {
+                  if (auto* ctrl =
+                          chrome::BrowserCommandController::From(bwi)) {
+                    static_cast<CommandUpdaterDelegate*>(ctrl)
+                        ->HandleCommandWithDisposition(
+                            target_cmd, WindowOpenDisposition::kCurrentTab,
+                            base::TimeTicks::Now());
+                  }
+                },
+                bwi, cmd_id))
+            .SetActionId(action_id)
+            .Build());
+  }""",
+    )
+
     # Wire Option+Click Link Peek (`AssPeekWidget` + `PeekAltClickTracker`) into
     # BrowserWebContentsDelegate with download suppression for Alt-clicked links.
     bwcd_gn = os.path.join(
@@ -2237,14 +2717,18 @@ constexpr int kAnimationDurationMs = 150;""",
         "relaunch_notification",
         "relaunch_recommended_bubble_view.cc",
     )
-    patch_once(
-        relaunch_bubble_cc,
-        "// Ass: null anchor view when toolbar is hidden.",
-        """void RelaunchRecommendedBubbleView::VisibilityChanged(
+    if os.path.exists(relaunch_bubble_cc):
+        with open(relaunch_bubble_cc, "r", encoding="utf-8") as f:
+            _rb_txt = f.read()
+        if "RelaunchRecommendedBubbleView::VisibilityChanged" in _rb_txt:
+            patch_once(
+                relaunch_bubble_cc,
+                "// Ass: null anchor view when toolbar is hidden.",
+                """void RelaunchRecommendedBubbleView::VisibilityChanged(
     views::View* starting_from,
     bool is_visible) {
   views::InkDrop::Get(GetAnchorView())""",
-        """void RelaunchRecommendedBubbleView::VisibilityChanged(
+                """void RelaunchRecommendedBubbleView::VisibilityChanged(
     views::View* starting_from,
     bool is_visible) {
   // Ass: null anchor view when toolbar is hidden.
@@ -2252,7 +2736,7 @@ constexpr int kAnimationDurationMs = 150;""",
     return;
   }
   views::InkDrop::Get(GetAnchorView())""",
-    )
+            )
 
     sched_restart_cc = os.path.join(
         src,
@@ -2546,10 +3030,130 @@ constexpr int kAnimationDurationMs = 150;""",
   }""",
     )
 
-    # Upgrade BrowserViewTabbedLayoutImpl to Zen Push Library layout v4:
+    # Upgrade BrowserViewTabbedLayoutImpl to Zen Push Library layout v5:
     # Library slides in from the sidebar edge and physically pushes
     # `multi_contents_view` to the opposite side at constant width (zero
-    # overlay, zero Blink reflow, smooth 120 Hz Drawer <-> Full-width morph).
+    # overlay, zero Blink reflow, smooth 120 Hz Drawer <-> Full-width morph),
+    # while narrow windows clamp sidebar width and never leak stock chrome.
+    _lib_layout_v5 = """  // Ass Library layout v5 (Zen Push): Library slides in from the sidebar edge
+  // and physically pushes `multi_contents_view` (the live webpage) to the
+  // opposite side at constant width (zero Blink reflow, zero overlay).
+  const bool ass_library_active =
+      IsParentedToAndVisible(views().ass_library_view, views().browser_view);
+  const gfx::Size ass_lib_pref =
+      ass_library_active ? views().ass_library_view->GetPreferredSize()
+                         : gfx::Size();
+  const int ass_lib_id =
+      ass_library_active ? views().ass_library_view->GetID() : 0;
+  const float ass_lib_width_mix =
+      ass_library_active
+          ? std::clamp(ass_lib_pref.width() / 1000.0f, 0.0f, 1.0f)
+          : 0.0f;
+  const float ass_lib_p =
+      ass_library_active
+          ? std::clamp(ass_lib_pref.height() / 1000.0f, 0.0f, 1.0f)
+          : 0.0f;
+  const bool ass_library_is_drawer =
+      ass_library_active && ass_lib_width_mix < 0.999f;
+  const bool ass_library_hide_contents =
+      ass_library_active && ass_lib_id == 2;
+
+  bool ass_sidebar_active = false;
+  bool ass_chrome_is_top = false;
+  bool ass_sidebar_is_right = false;
+  int ass_sidebar_w = 0;
+  gfx::Rect ass_sidebar_base_bounds;
+  if (IsParentedTo(views().ass_sidebar_view, views().browser_view)) {
+    const gfx::Size ass_pref = views().ass_sidebar_view->GetPreferredSize();
+    if (ass_pref.width() > 0 && params.visual_client_area.width() > 56 + 180) {
+      const int clamped_sidebar_w = std::min(
+          ass_pref.width(),
+          std::max(56, params.visual_client_area.width() - 180));
+      ass_sidebar_active = true;
+      ass_sidebar_w = clamped_sidebar_w;
+      ass_sidebar_is_right = views().ass_sidebar_view->GetID() == 2;
+      const int ass_x = ass_sidebar_is_right
+                            ? params.visual_client_area.right() - clamped_sidebar_w
+                            : params.visual_client_area.x();
+      ass_sidebar_base_bounds = gfx::Rect(ass_x,
+                                          params.visual_client_area.y(),
+                                          clamped_sidebar_w,
+                                          params.visual_client_area.height());
+      // Always reserve sidebar_w so the webpage keeps its natural width;
+      // Library pushes it horizontally via `ass_library_push_x` with zero reflow.
+      params.InsetHorizontal(clamped_sidebar_w, /*leading=*/!ass_sidebar_is_right);
+      needs_exclusion = false;
+    } else if (ass_pref.height() > 0 && params.visual_client_area.height() > ass_pref.height() + 80) {
+      ass_sidebar_active = true;
+      ass_chrome_is_top = true;
+      ass_sidebar_base_bounds = gfx::Rect(params.visual_client_area.x(),
+                                          params.visual_client_area.y(),
+                                          params.visual_client_area.width(),
+                                          ass_pref.height());
+      if (!ass_library_active) {
+        params.SetTop(ass_sidebar_base_bounds.bottom());
+      }
+      needs_exclusion = false;
+    } else {
+      layout.AddChild(views().ass_sidebar_view, gfx::Rect(), false);
+    }
+  }
+
+  int ass_library_push_x = 0;
+  bool ass_library_hide_sidebar = false;
+  if (IsParentedTo(views().ass_library_view, views().browser_view)) {
+    gfx::Rect lib_bounds;
+    if (ass_library_active) {
+      const int client_w = browser_params.visual_client_area.width();
+      const int drawer_w = std::min(384, std::max(280, client_w / 2));
+      const int lib_w = static_cast<int>(
+          std::lround(drawer_w + (client_w - drawer_w) * ass_lib_width_mix));
+      const int lib_vis = std::clamp(
+          static_cast<int>(std::lround(lib_w * ass_lib_p)), 1, lib_w);
+      const int lib_x = ass_sidebar_is_right
+                            ? browser_params.visual_client_area.right() - lib_vis
+                            : browser_params.visual_client_area.x() + lib_vis - lib_w;
+      lib_bounds = gfx::Rect(lib_x, browser_params.visual_client_area.y(),
+                             lib_w, browser_params.visual_client_area.height());
+
+      const int base_inset = ass_chrome_is_top ? 0 : ass_sidebar_w;
+      const int blend_span =
+          (base_inset > 0)
+              ? std::max(base_inset + 1,
+                         std::min(drawer_w,
+                                  static_cast<int>(std::lround(base_inset * 1.35f))))
+              : 1;
+      const float sidebar_rem_frac =
+          (base_inset > 0)
+              ? std::clamp(1.0f - static_cast<float>(lib_vis) /
+                                      static_cast<float>(blend_span),
+                           0.0f, 1.0f)
+              : 0.0f;
+      const int target_contents_inset =
+          lib_vis + static_cast<int>(std::lround(base_inset * sidebar_rem_frac));
+      ass_library_push_x = std::max(0, target_contents_inset - base_inset);
+      ass_library_hide_sidebar =
+          (ass_chrome_is_top ? ass_lib_p >= 0.999f : sidebar_rem_frac <= 0.001f);
+      needs_exclusion = false;
+    }
+    layout.AddChild(views().ass_library_view, lib_bounds, ass_library_active);
+  }
+
+  if (ass_sidebar_active &&
+      IsParentedTo(views().ass_sidebar_view, views().browser_view)) {
+    gfx::Rect shifted_sidebar = ass_sidebar_base_bounds;
+    if (!ass_chrome_is_top && ass_library_push_x > 0) {
+      shifted_sidebar.Offset(
+          ass_sidebar_is_right ? -ass_library_push_x : ass_library_push_x, 0);
+    }
+    layout.AddChild(views().ass_sidebar_view,
+                    ass_library_hide_sidebar ? gfx::Rect() : shifted_sidebar,
+                    !ass_library_hide_sidebar);
+  }
+
+  const bool ass_suppress_stock =
+      IsParentedTo(views().ass_sidebar_view, views().browser_view) ||
+      ass_library_active;"""
     _lib_layout_v4 = """  // Ass Library layout v4 (Zen Push): Library slides in from the sidebar edge
   // and physically pushes `multi_contents_view` (the live webpage) to the
   // opposite side at constant width (zero Blink reflow, zero overlay).
@@ -2939,15 +3543,17 @@ constexpr int kAnimationDurationMs = 150;""",
   }"""
     with open(tabbed_layout_cc, "r", encoding="utf-8") as f:
         _tl_txt = f.read()
-    if "// Ass Library layout v4 (Zen Push):" not in _tl_txt:
-        if _lib_layout_v3 in _tl_txt:
-            _tl_txt = _tl_txt.replace(_lib_layout_v3, _lib_layout_v4, 1)
+    if "// Ass Library layout v5 (Zen Push):" not in _tl_txt:
+        if _lib_layout_v4 in _tl_txt:
+            _tl_txt = _tl_txt.replace(_lib_layout_v4, _lib_layout_v5, 1)
+        elif _lib_layout_v3 in _tl_txt:
+            _tl_txt = _tl_txt.replace(_lib_layout_v3, _lib_layout_v5, 1)
         elif _lib_layout_v2 in _tl_txt:
-            _tl_txt = _tl_txt.replace(_lib_layout_v2, _lib_layout_v4, 1)
+            _tl_txt = _tl_txt.replace(_lib_layout_v2, _lib_layout_v5, 1)
         elif _lib_layout_v1 in _tl_txt:
-            _tl_txt = _tl_txt.replace(_lib_layout_v1, _lib_layout_v4, 1)
+            _tl_txt = _tl_txt.replace(_lib_layout_v1, _lib_layout_v5, 1)
         elif _lib_layout_fresh in _tl_txt:
-            _tl_txt = _tl_txt.replace(_lib_layout_fresh, _lib_layout_v4, 1)
+            _tl_txt = _tl_txt.replace(_lib_layout_fresh, _lib_layout_v5, 1)
         else:
             raise RuntimeError(f"Cannot locate ass sidebar/library layout block in {tabbed_layout_cc}")
         if "#include <cmath>" not in _tl_txt:
@@ -2986,20 +3592,22 @@ constexpr int kAnimationDurationMs = 150;""",
         "      ass_sidebar_active ? false : separator_info.multi_contents_separator);",
         "      ass_suppress_stock ? false : separator_info.multi_contents_separator);",
     )
-    patch_once(
+    patch_variants(
         tabbed_layout_cc,
         "CHECK(IsParentedTo(views().multi_contents_view, views().browser_view));",
-        """  CHECK(ass_library_active ||
+        [
+            (
+                """  CHECK(ass_library_active ||
         IsParentedToAndVisible(views().multi_contents_view,
                                views().browser_view));""",
-        """  CHECK(IsParentedTo(views().multi_contents_view, views().browser_view));""",
-    )
-    patch_once(
-        tabbed_layout_cc,
-        "CHECK(IsParentedTo(views().multi_contents_view, views().browser_view));",
-        """  CHECK(IsParentedToAndVisible(views().multi_contents_view,
+                """  CHECK(IsParentedTo(views().multi_contents_view, views().browser_view));""",
+            ),
+            (
+                """  CHECK(IsParentedToAndVisible(views().multi_contents_view,
                                views().browser_view));""",
-        """  CHECK(IsParentedTo(views().multi_contents_view, views().browser_view));""",
+                """  CHECK(IsParentedTo(views().multi_contents_view, views().browser_view));""",
+            ),
+        ],
     )
     with open(tabbed_layout_cc, "r", encoding="utf-8") as f:
         _tl_txt = f.read()
@@ -3031,7 +3639,7 @@ constexpr int kAnimationDurationMs = 150;""",
   }
   auto& contents_layout = layout.AddChild(
       views().multi_contents_view, ass_contents_bounds, !ass_library_hide_contents);"""
-    _new_mc = """  if ((ass_sidebar_active || ass_library_is_drawer) &&
+    _old_mc_v4 = """  if ((ass_sidebar_active || ass_library_is_drawer) &&
       !is_fullscreen(layout_data_->window_state)) {
     ass_contents_bounds.Inset(
         (ass_chrome_is_top && !ass_library_is_drawer)
@@ -3045,8 +3653,27 @@ constexpr int kAnimationDurationMs = 150;""",
   }
   auto& contents_layout = layout.AddChild(
       views().multi_contents_view, ass_contents_bounds, !ass_library_hide_contents);"""
-    if "ass_library_push_x > 0 && !ass_library_hide_contents" not in _tl_txt:
-        if _old_mc_v3 in _tl_txt:
+    _new_mc = """  const bool ass_content_fs =
+      views().ass_sidebar_view && views().ass_sidebar_view->GetID() == 3;
+  if ((ass_sidebar_active || ass_library_is_drawer) && !ass_content_fs) {
+    const bool ass_win_fs = is_fullscreen(layout_data_->window_state);
+    ass_contents_bounds.Inset(
+        (ass_chrome_is_top && !ass_library_is_drawer)
+            ? gfx::Insets::TLBR(0, 8, 8, 8)
+            : (ass_sidebar_is_right
+                   ? gfx::Insets::TLBR(ass_win_fs ? 8 : 38, 8, 8, 0)
+                   : gfx::Insets::TLBR(8, 0, 8, 8)));
+  }
+  if (ass_library_push_x > 0 && !ass_library_hide_contents) {
+    ass_contents_bounds.Offset(
+        ass_sidebar_is_right ? -ass_library_push_x : ass_library_push_x, 0);
+  }
+  auto& contents_layout = layout.AddChild(
+      views().multi_contents_view, ass_contents_bounds, !ass_library_hide_contents);"""
+    if "const bool ass_win_fs = is_fullscreen(layout_data_->window_state);" not in _tl_txt:
+        if _old_mc_v4 in _tl_txt:
+            _tl_txt = _tl_txt.replace(_old_mc_v4, _new_mc, 1)
+        elif _old_mc_v3 in _tl_txt:
             _tl_txt = _tl_txt.replace(_old_mc_v3, _new_mc, 1)
         elif _old_mc_inset in _tl_txt:
             _tl_txt = _tl_txt.replace(_old_mc_inset, _new_mc, 1)
@@ -3323,6 +3950,7 @@ void VerticalTabStripStateControllerImpl::SetVerticalTabsEnabled(bool enabled) {
     if (new_state != is_vertical_tabs_enabled_) {
       is_vertical_tabs_enabled_ = new_state;
       NotifyModeChanged();
+      UpdateCollapseActionItem();
     }
   }""",
         """  if (enable_state_lock_count_ == 0) {
@@ -3376,23 +4004,23 @@ void VerticalTabStripStateControllerImpl::SetVerticalTabsEnabled(bool enabled) {
     )
     patch_once(
         tabbed_layout_cc,
-        "!ass_suppress_stock && layout_data_->tab_strip_type == TabStripType::kVertical &&\n        vertical_tab_strip_animation.top_corner",
+        "!ass_suppress_stock && layout_data_->tab_strip_type == TabStripType::kVertical &&\n        top_corner > 0.0;",
         """    const bool top_corner_visible =
         layout_data_->tab_strip_type == TabStripType::kVertical &&
-        vertical_tab_strip_animation.top_corner > 0.0;""",
+        top_corner > 0.0;""",
         """    const bool top_corner_visible =
         !ass_suppress_stock && layout_data_->tab_strip_type == TabStripType::kVertical &&
-        vertical_tab_strip_animation.top_corner > 0.0;""",
+        top_corner > 0.0;""",
     )
     patch_once(
         tabbed_layout_cc,
-        "!ass_suppress_stock && layout_data_->tab_strip_type == TabStripType::kVertical &&\n        vertical_tab_strip_animation.bottom_corner",
+        "!ass_suppress_stock && layout_data_->tab_strip_type == TabStripType::kVertical &&\n        bottom_corner > 0.0;",
         """    const bool bottom_corner_visible =
         layout_data_->tab_strip_type == TabStripType::kVertical &&
-        vertical_tab_strip_animation.bottom_corner > 0.0;""",
+        bottom_corner > 0.0;""",
         """    const bool bottom_corner_visible =
         !ass_suppress_stock && layout_data_->tab_strip_type == TabStripType::kVertical &&
-        vertical_tab_strip_animation.bottom_corner > 0.0;""",
+        bottom_corner > 0.0;""",
     )
 
     patch_once(
@@ -3486,6 +4114,31 @@ void VerticalTabStripStateControllerImpl::SetVerticalTabsEnabled(bool enabled) {
 #define IDC_ASS_COPY_CLEAN_URL 40309
 #define IDC_ASS_COPY_FOR_AI 40310""",
     )
+    patch_once(
+        cmd_ids_h,
+        "IDC_ASS_SPACE_CREATE",
+        "#define IDC_ASS_COPY_FOR_AI 40310",
+        """#define IDC_ASS_COPY_FOR_AI 40310
+#define IDC_ASS_SPACES_MENU 40311
+#define IDC_ASS_SPACE_CREATE 40312
+#define IDC_ASS_SPACE_THEME 40313
+#define IDC_ASS_SPACE_RENAME 40314
+#define IDC_ASS_SPACE_ICON 40315
+#define IDC_ASS_SPACE_NEXT 40316
+#define IDC_ASS_SPACE_PREV 40317
+#define IDC_ASS_SPACE_SELECT_0 40320
+#define IDC_ASS_SPACE_SELECT_1 40321
+#define IDC_ASS_SPACE_SELECT_2 40322
+#define IDC_ASS_SPACE_SELECT_3 40323
+#define IDC_ASS_SPACE_SELECT_4 40324
+#define IDC_ASS_SPACE_SELECT_5 40325
+#define IDC_ASS_SPACE_SELECT_6 40326
+#define IDC_ASS_SPACE_SELECT_7 40327
+#define IDC_ASS_SPACE_SELECT_8 40328
+#define IDC_ASS_SPACE_SELECT_9 40329
+#define IDC_ASS_SPACE_SELECT_10 40330
+#define IDC_ASS_SPACE_SELECT_11 40331""",
+    )
 
     accel_cocoa_mm = os.path.join(
         src, "chrome", "browser", "ui", "cocoa", "accelerators_cocoa.mm"
@@ -3575,6 +4228,13 @@ void VerticalTabStripStateControllerImpl::SetVerticalTabsEnabled(bool enabled) {
       {true,  true,  false, true,  kVK_ANSI_A,            IDC_FOCUS_INACTIVE_POPUP_FOR_ACCESSIBILITY},
     });
     // clang-format on""",
+    )
+    patch_once(
+        global_keys_mm,
+        "// Ass: Opt+Cmd+Right/Left reserved for Spaces navigation",
+        """      {true,  false, false, true,  kVK_RightArrow,        IDC_SELECT_NEXT_TAB},
+      {true,  false, false, true,  kVK_LeftArrow,         IDC_SELECT_PREVIOUS_TAB},""",
+        """      // Ass: Opt+Cmd+Right/Left reserved for Spaces navigation""",
     )
 
     main_menu_h = os.path.join(
@@ -3708,10 +4368,48 @@ void VerticalTabStripStateControllerImpl::SetVerticalTabsEnabled(bool enabled) {
         """              // Ass: Show as Tab and Name Window stripped from Window menu.
               Item().is_separator(),""",
     )
-    patch_once(
+    patch_variants(
         main_menu_mm,
-        "// Ass: clean Tab menu (Space-scoped cycling/pin/close + Command Bar).",
-        """              Item(is_rtl ? IDS_TAB_CXMENU_NEWTABTOLEFT
+        "// Ass: clean Tab menu (Space-scoped cycling/pin/close + Command Bar v2).",
+        [
+            (
+                """              // Ass: clean Tab menu (Space-scoped cycling/pin/close + Command Bar).
+              Item(IDS_NEXT_TAB_MAC)
+                  .command_id(IDC_CYCLE_TO_NEXT_TAB),
+              Item(IDS_PREV_TAB_MAC)
+                  .command_id(IDC_CYCLE_TO_PREV_TAB),
+              Item(IDS_DUPLICATE_TAB_MAC)
+                  .command_id(IDC_DUPLICATE_TAB),
+              Item(IDS_MUTE_SITE_MAC)
+                  .command_id(IDC_WINDOW_MUTE_SITE),
+              Item(IDS_PIN_TAB_MAC)
+                  .command_id(IDC_WINDOW_PIN_TAB),
+              Item(IDS_TAB_CXMENU_CLOSEOTHERTABS)
+                  .command_id(IDC_WINDOW_CLOSE_OTHER_TABS),
+              Item(IDS_MOVE_TAB_TO_NEW_WINDOW)
+                  .command_id(IDC_MOVE_TAB_TO_NEW_WINDOW),
+              Item().custom_title(@"Command Bar...")
+                  .command_id(IDC_ASS_COMMAND_BAR),""",
+                """              // Ass: clean Tab menu (Space-scoped cycling/pin/close + Command Bar v2).
+              Item(IDS_NEXT_TAB_MAC)
+                  .command_id(IDC_CYCLE_TO_NEXT_TAB),
+              Item(IDS_PREV_TAB_MAC)
+                  .command_id(IDC_CYCLE_TO_PREV_TAB),
+              Item(IDS_DUPLICATE_TAB_MAC)
+                  .command_id(IDC_DUPLICATE_TAB),
+              Item(IDS_MUTE_SITE_MAC)
+                  .command_id(IDC_WINDOW_MUTE_SITE),
+              Item(IDS_PIN_TAB_MAC)
+                  .command_id(IDC_WINDOW_PIN_TAB),
+              Item(IDS_TAB_CXMENU_CLOSEOTHERTABS)
+                  .command_id(IDC_WINDOW_CLOSE_OTHER_TABS),
+              Item(IDS_MOVE_TAB_TO_NEW_WINDOW)
+                  .command_id(IDC_MOVE_TAB_TO_NEW_WINDOW),
+              Item().custom_title(@"Command Bar\u2026")
+                  .command_id(IDC_ASS_COMMAND_BAR),""",
+            ),
+            (
+                """              Item(is_rtl ? IDS_TAB_CXMENU_NEWTABTOLEFT
                           : IDS_TAB_CXMENU_NEWTABTORIGHT)
                   .command_id(IDC_NEW_TAB_TO_RIGHT),
               Item(IDS_TAB_CXMENU_NEWTABBELOW)
@@ -3759,7 +4457,7 @@ void VerticalTabStripStateControllerImpl::SetVerticalTabsEnabled(bool enabled) {
                   .command_id(IDC_NEW_SPLIT_TAB),
               Item(IDS_SEARCH_TABS)
                   .command_id(IDC_TAB_SEARCH),""",
-        """              // Ass: clean Tab menu (Space-scoped cycling/pin/close + Command Bar).
+                """              // Ass: clean Tab menu (Space-scoped cycling/pin/close + Command Bar v2).
               Item(IDS_NEXT_TAB_MAC)
                   .command_id(IDC_CYCLE_TO_NEXT_TAB),
               Item(IDS_PREV_TAB_MAC)
@@ -3774,8 +4472,10 @@ void VerticalTabStripStateControllerImpl::SetVerticalTabsEnabled(bool enabled) {
                   .command_id(IDC_WINDOW_CLOSE_OTHER_TABS),
               Item(IDS_MOVE_TAB_TO_NEW_WINDOW)
                   .command_id(IDC_MOVE_TAB_TO_NEW_WINDOW),
-              Item().custom_title(@"Command Bar...")
+              Item().custom_title(@"Command Bar\u2026")
                   .command_id(IDC_ASS_COMMAND_BAR),""",
+            ),
+        ],
     )
     patch_once(
         main_menu_mm,
@@ -3798,6 +4498,65 @@ void VerticalTabStripStateControllerImpl::SetVerticalTabsEnabled(bool enabled) {
   std::vector<Item> items = {};
   items.push_back(Item(IDS_HELP_MAC)""",
     )
+    patch_once(
+        main_menu_mm,
+        '#include "chrome/browser/ass_webui/ass_spaces_menu_mac.h"',
+        '#include "chrome/app/chrome_command_ids.h"',
+        '#include "chrome/app/chrome_command_ids.h"\n#include "chrome/browser/ass_webui/ass_spaces_menu_mac.h"',
+    )
+    patch_once(
+        main_menu_mm,
+        "&BuildAssSpacesMenu,",
+        """  nsapp.helpMenu = item.submenu;
+  return item;
+}
+
+}  // namespace
+
+NSMenu* BuildMainMenu(NSApplication* nsapp,
+                      id<NSApplicationDelegate> app_delegate,
+                      const std::u16string& product_name,
+                      bool is_pwa,
+                      bool is_rtl) {
+  AcceleratorsCocoa::CreateForPWA(is_pwa);
+
+  NSMenu* main_menu = [[NSMenu alloc] initWithTitle:@""];
+  for (auto* builder : {
+           &BuildAppMenu,
+           &BuildFileMenu,
+           &BuildEditMenu,
+           &BuildViewMenu,
+           &BuildHistoryMenu,""",
+        """  nsapp.helpMenu = item.submenu;
+  return item;
+}
+
+NSMenuItem* BuildAssSpacesMenu(NSApplication*,
+                               id,
+                               const std::u16string&,
+                               bool is_pwa,
+                               bool) {
+  return ass_webui::BuildSpacesMenuItem(is_pwa);
+}
+
+}  // namespace
+
+NSMenu* BuildMainMenu(NSApplication* nsapp,
+                      id<NSApplicationDelegate> app_delegate,
+                      const std::u16string& product_name,
+                      bool is_pwa,
+                      bool is_rtl) {
+  AcceleratorsCocoa::CreateForPWA(is_pwa);
+
+  NSMenu* main_menu = [[NSMenu alloc] initWithTitle:@""];
+  for (auto* builder : {
+           &BuildAppMenu,
+           &BuildFileMenu,
+           &BuildEditMenu,
+           &BuildViewMenu,
+           &BuildAssSpacesMenu,
+           &BuildHistoryMenu,""",
+    )
 
     browser_cmds_cc = os.path.join(
         src, "chrome", "browser", "ui", "browser_commands.cc"
@@ -3807,6 +4566,12 @@ void VerticalTabStripStateControllerImpl::SetVerticalTabsEnabled(bool enabled) {
         '#include "chrome/browser/ass_webui/ass_webui_controller.h"',
         '#include "chrome/browser/ui/views/frame/browser_view.h"',
         '#include "chrome/browser/ui/views/frame/browser_view.h"\n#include "chrome/browser/ass_sidebar/ass_sidebar_view.h"\n#include "chrome/browser/ass_webui/ass_webui_controller.h"',
+    )
+    patch_once(
+        browser_cmds_cc,
+        '#include "chrome/browser/ass_webui/ass_spaces_store.h"',
+        '#include "chrome/browser/ass_webui/ass_webui_controller.h"',
+        '#include "chrome/browser/ass_webui/ass_spaces_store.h"\n#include "chrome/browser/ass_webui/ass_webui_common.h"\n#include "chrome/browser/ass_webui/ass_webui_controller.h"',
     )
     patch_once(
         browser_cmds_cc,
@@ -3891,6 +4656,119 @@ bool IsCtrlTabMruEnabled(BrowserWindowInterface* browser) {
     return;
   }
   TabStripModel* model = browser->GetTabStripModel();""",
+    )
+    patch_once(
+        browser_cmds_cc,
+        "ass_webui::PrepareCloseActiveTabInSpace(browser);",
+        """  if (only_active_split_tab_selected) {
+    RecordTabCloseCount(1);
+    active_tab->GetContents()->Close();
+    return;
+  }
+
+#if !BUILDFLAG(IS_ANDROID)
+  if (base::FeatureList::IsEnabled(
+          contextual_tasks::kContextualTasksCloseTabExpandsSidePanel)) {
+    ContextualTasksCloseButtonController* const close_button_controller =
+        ContextualTasksCloseButtonController::From(browser);
+    if (close_button_controller &&
+        close_button_controller->ShouldShowCloseButton()) {
+      close_button_controller->MaybeCloseTabExpandSidePanel();
+      return;
+    }
+  }
+#endif
+
+  ToastController* toast_controller = ToastController::From(browser);
+  if (!toast_controller) {
+    CloseSelectedTabAndRecordTabCountMetric(browser);
+    return;
+  }
+
+  const auto& selected_tabs =
+      browser->GetTabStripModel()->selection_model().selected_tabs();
+  bool all_selected_tabs_pinned = !selected_tabs.empty();
+  for (const tabs::TabInterface* tab : selected_tabs) {
+    if (!tab->IsPinned()) {
+      all_selected_tabs_pinned = false;
+      break;
+    }
+  }
+
+  // If all selected tabs are pinned, show a confirmation toast if one isn't
+  // already shown.
+  if (all_selected_tabs_pinned &&
+      toast_controller->GetCurrentToastId() != ToastId::kClosePinnedTab) {
+    BrowserView* browser_view = BrowserView::GetBrowserViewForBrowser(browser);
+    CHECK(browser_view);
+    ui::Accelerator accelerator;
+    CHECK(
+        browser_view->GetAcceleratorForCommandId(IDC_CLOSE_TAB, &accelerator));
+
+    ToastParams params(ToastId::kClosePinnedTab);
+    params.body_string_replacement_params.emplace_back(
+        accelerator.GetShortcutText());
+    params.body_string_cardinality_param = selected_tabs.size();
+    toast_controller->MaybeShowToast(std::move(params));
+  } else {
+    CloseSelectedTabAndRecordTabCountMetric(browser);
+    if (all_selected_tabs_pinned) {""",
+        """  if (only_active_split_tab_selected) {
+    ass_webui::PrepareCloseActiveTabInSpace(browser);
+    RecordTabCloseCount(1);
+    active_tab->GetContents()->Close();
+    return;
+  }
+
+#if !BUILDFLAG(IS_ANDROID)
+  if (base::FeatureList::IsEnabled(
+          contextual_tasks::kContextualTasksCloseTabExpandsSidePanel)) {
+    ContextualTasksCloseButtonController* const close_button_controller =
+        ContextualTasksCloseButtonController::From(browser);
+    if (close_button_controller &&
+        close_button_controller->ShouldShowCloseButton()) {
+      close_button_controller->MaybeCloseTabExpandSidePanel();
+      return;
+    }
+  }
+#endif
+
+  ToastController* toast_controller = ToastController::From(browser);
+  if (!toast_controller) {
+    ass_webui::PrepareCloseActiveTabInSpace(browser);
+    CloseSelectedTabAndRecordTabCountMetric(browser);
+    return;
+  }
+
+  const auto& selected_tabs =
+      browser->GetTabStripModel()->selection_model().selected_tabs();
+  bool all_selected_tabs_pinned = !selected_tabs.empty();
+  for (const tabs::TabInterface* tab : selected_tabs) {
+    if (!tab->IsPinned()) {
+      all_selected_tabs_pinned = false;
+      break;
+    }
+  }
+
+  // If all selected tabs are pinned, show a confirmation toast if one isn't
+  // already shown.
+  if (all_selected_tabs_pinned &&
+      toast_controller->GetCurrentToastId() != ToastId::kClosePinnedTab) {
+    BrowserView* browser_view = BrowserView::GetBrowserViewForBrowser(browser);
+    CHECK(browser_view);
+    ui::Accelerator accelerator;
+    CHECK(
+        browser_view->GetAcceleratorForCommandId(IDC_CLOSE_TAB, &accelerator));
+
+    ToastParams params(ToastId::kClosePinnedTab);
+    params.body_string_replacement_params.emplace_back(
+        accelerator.GetShortcutText());
+    params.body_string_cardinality_param = selected_tabs.size();
+    toast_controller->MaybeShowToast(std::move(params));
+  } else {
+    ass_webui::PrepareCloseActiveTabInSpace(browser);
+    CloseSelectedTabAndRecordTabCountMetric(browser);
+    if (all_selected_tabs_pinned) {""",
     )
     patch_once(
         browser_cmds_cc,
@@ -4016,6 +4894,7 @@ void ToggleCollapseVerticalTabs(BrowserWindowInterface* browser) {
   // TODO(beng): replace this with FocusLocationBar
   base::RecordAction(UserMetricsAction("FocusSearch"));
   BrowserWindow::FromBrowser(browser)->GetLocationBar()->FocusSearch();
+  ActivateWindowAfterFocusCommand(browser);
 }""",
         """void FocusSearch(BrowserWindowInterface* browser) {
   // Ass: redirect FocusSearch away from hidden LocationBar.
@@ -4072,6 +4951,221 @@ void ToggleCollapseVerticalTabs(BrowserWindowInterface* browser) {
     }
     case IDC_NEW_TAB: {
       // Ass: Cmd+T pops up the floating Command Bar in new_tab mode.""",
+    )
+    patch_once(
+        bcc_cc,
+        '#include "chrome/browser/ass_webui/ass_spaces_store.h"',
+        '#include "chrome/browser/ass_webui/ass_webui_controller.h"',
+        '#include "chrome/browser/ass_webui/ass_spaces_store.h"\n#include "chrome/browser/ass_webui/ass_webui_common.h"\n#include "chrome/browser/ass_webui/ass_webui_controller.h"',
+    )
+    patch_variants(
+        bcc_cc,
+        "// Ass: live draft Space preview on IDC_ASS_SPACE_CREATE.",
+        [
+            (
+                """    case IDC_ASS_SPACE_CREATE: {
+      // Ass: open Create Space studio without yanking the active tab or theme.
+      if (profile() && !profile()->IsOffTheRecord() && profile()->GetPrefs() &&
+          ass_webui::LoadSpacesList(profile()->GetPrefs()).size() < 12) {
+        if (BrowserView* bv = BrowserView::GetBrowserViewForBrowser(browser_)) {
+          if (bv->ass_sidebar_view()) {
+            bv->ass_sidebar_view()->OpenSpaceStudio("space-new", std::string());
+          }
+        }
+      }
+      break;
+    }""",
+                """    case IDC_ASS_SPACE_CREATE: {
+      // Ass: live draft Space preview on IDC_ASS_SPACE_CREATE.
+      if (ass_webui::BeginDraftSpace(browser_)) {
+        if (BrowserView* bv = BrowserView::GetBrowserViewForBrowser(browser_)) {
+          if (bv->ass_sidebar_view()) {
+            bv->ass_sidebar_view()->OpenSpaceStudio("space-new",
+                                                    ass_webui::kDraftSpaceId);
+          }
+        }
+      }
+      break;
+    }""",
+            ),
+            (
+                """    case IDC_ASS_SPACE_CREATE: {
+      // Ass: guard BeginDraftSpace and draft rename/icon.
+      if (ass_webui::BeginDraftSpace(browser_)) {
+        if (BrowserView* bv = BrowserView::GetBrowserViewForBrowser(browser_)) {
+          if (bv->ass_sidebar_view()) {
+            bv->ass_sidebar_view()->OpenSpaceStudio("space-new",
+                                                    ass_webui::kDraftSpaceId);
+          }
+        }
+      }
+      break;
+    }""",
+                """    case IDC_ASS_SPACE_CREATE: {
+      // Ass: live draft Space preview on IDC_ASS_SPACE_CREATE.
+      if (ass_webui::BeginDraftSpace(browser_)) {
+        if (BrowserView* bv = BrowserView::GetBrowserViewForBrowser(browser_)) {
+          if (bv->ass_sidebar_view()) {
+            bv->ass_sidebar_view()->OpenSpaceStudio("space-new",
+                                                    ass_webui::kDraftSpaceId);
+          }
+        }
+      }
+      break;
+    }""",
+            ),
+            (
+                """    case IDC_ASS_SPACE_CREATE: {
+      ass_webui::BeginDraftSpace(browser_);
+      if (BrowserView* bv = BrowserView::GetBrowserViewForBrowser(browser_)) {
+        if (bv->ass_sidebar_view()) {
+          bv->ass_sidebar_view()->OpenSpaceStudio("space-new",
+                                                  ass_webui::kDraftSpaceId);
+        }
+      }
+      break;
+    }
+    case IDC_ASS_SPACE_THEME: {
+      ass_webui::OpenOrFocusAssPage(browser_, "theme");
+      break;
+    }
+    case IDC_ASS_SPACE_RENAME:
+    case IDC_ASS_SPACE_ICON: {
+      if (profile() && !profile()->IsOffTheRecord() && profile()->GetPrefs()) {
+        std::string active = ass_webui::NormalizeSpaceId(
+            profile()->GetPrefs()->GetString(ass_webui::kPrefActiveSpace));
+        if (BrowserView* bv = BrowserView::GetBrowserViewForBrowser(browser_)) {
+          if (bv->ass_sidebar_view()) {
+            bv->ass_sidebar_view()->OpenSpaceStudio(
+                "space-edit",
+                active + (id == IDC_ASS_SPACE_RENAME ? "|focus=name"
+                                                     : "|focus=icon"));
+          }
+        }
+      }
+      break;
+    }""",
+                """    case IDC_ASS_SPACE_CREATE: {
+      // Ass: live draft Space preview on IDC_ASS_SPACE_CREATE.
+      if (ass_webui::BeginDraftSpace(browser_)) {
+        if (BrowserView* bv = BrowserView::GetBrowserViewForBrowser(browser_)) {
+          if (bv->ass_sidebar_view()) {
+            bv->ass_sidebar_view()->OpenSpaceStudio("space-new",
+                                                    ass_webui::kDraftSpaceId);
+          }
+        }
+      }
+      break;
+    }
+    case IDC_ASS_SPACE_THEME: {
+      ass_webui::OpenOrFocusAssPage(browser_, "theme");
+      break;
+    }
+    case IDC_ASS_SPACE_RENAME:
+    case IDC_ASS_SPACE_ICON: {
+      if (profile() && !profile()->IsOffTheRecord() && profile()->GetPrefs()) {
+        std::string active = ass_webui::NormalizeSpaceId(
+            profile()->GetPrefs()->GetString(ass_webui::kPrefActiveSpace));
+        if (BrowserView* bv = BrowserView::GetBrowserViewForBrowser(browser_)) {
+          if (bv->ass_sidebar_view()) {
+            if (active == ass_webui::kDraftSpaceId) {
+              bv->ass_sidebar_view()->OpenSpaceStudio("space-new",
+                                                      ass_webui::kDraftSpaceId);
+            } else {
+              bv->ass_sidebar_view()->OpenSpaceStudio(
+                  "space-edit",
+                  active + (id == IDC_ASS_SPACE_RENAME ? "|focus=name"
+                                                       : "|focus=icon"));
+            }
+          }
+        }
+      }
+      break;
+    }""",
+            ),
+            (
+                """    case IDC_ASS_COPY_FOR_AI: {
+      if (ass_webui::CopyActiveTabForAi(browser_)) {
+        if (BrowserView* bv = BrowserView::GetBrowserViewForBrowser(browser_)) {
+          if (bv->ass_sidebar_view()) {
+            bv->ass_sidebar_view()->ShowToast("Copied page for AI");
+          }
+        }
+      }
+      break;
+    }""",
+                """    case IDC_ASS_COPY_FOR_AI: {
+      if (ass_webui::CopyActiveTabForAi(browser_)) {
+        if (BrowserView* bv = BrowserView::GetBrowserViewForBrowser(browser_)) {
+          if (bv->ass_sidebar_view()) {
+            bv->ass_sidebar_view()->ShowToast("Copied page for AI");
+          }
+        }
+      }
+      break;
+    }
+    case IDC_ASS_SPACE_CREATE: {
+      // Ass: live draft Space preview on IDC_ASS_SPACE_CREATE.
+      if (ass_webui::BeginDraftSpace(browser_)) {
+        if (BrowserView* bv = BrowserView::GetBrowserViewForBrowser(browser_)) {
+          if (bv->ass_sidebar_view()) {
+            bv->ass_sidebar_view()->OpenSpaceStudio("space-new",
+                                                    ass_webui::kDraftSpaceId);
+          }
+        }
+      }
+      break;
+    }
+    case IDC_ASS_SPACE_THEME: {
+      ass_webui::OpenOrFocusAssPage(browser_, "theme");
+      break;
+    }
+    case IDC_ASS_SPACE_RENAME:
+    case IDC_ASS_SPACE_ICON: {
+      if (profile() && !profile()->IsOffTheRecord() && profile()->GetPrefs()) {
+        std::string active = ass_webui::NormalizeSpaceId(
+            profile()->GetPrefs()->GetString(ass_webui::kPrefActiveSpace));
+        if (BrowserView* bv = BrowserView::GetBrowserViewForBrowser(browser_)) {
+          if (bv->ass_sidebar_view()) {
+            if (active == ass_webui::kDraftSpaceId) {
+              bv->ass_sidebar_view()->OpenSpaceStudio("space-new",
+                                                      ass_webui::kDraftSpaceId);
+            } else {
+              bv->ass_sidebar_view()->OpenSpaceStudio(
+                  "space-edit",
+                  active + (id == IDC_ASS_SPACE_RENAME ? "|focus=name"
+                                                       : "|focus=icon"));
+            }
+          }
+        }
+      }
+      break;
+    }
+    case IDC_ASS_SPACE_NEXT: {
+      ass_webui::SelectAdjacentSpace(browser_, /*forward=*/true);
+      break;
+    }
+    case IDC_ASS_SPACE_PREV: {
+      ass_webui::SelectAdjacentSpace(browser_, /*forward=*/false);
+      break;
+    }
+    case IDC_ASS_SPACE_SELECT_0:
+    case IDC_ASS_SPACE_SELECT_1:
+    case IDC_ASS_SPACE_SELECT_2:
+    case IDC_ASS_SPACE_SELECT_3:
+    case IDC_ASS_SPACE_SELECT_4:
+    case IDC_ASS_SPACE_SELECT_5:
+    case IDC_ASS_SPACE_SELECT_6:
+    case IDC_ASS_SPACE_SELECT_7:
+    case IDC_ASS_SPACE_SELECT_8:
+    case IDC_ASS_SPACE_SELECT_9:
+    case IDC_ASS_SPACE_SELECT_10:
+    case IDC_ASS_SPACE_SELECT_11: {
+      ass_webui::SelectSpaceByIndex(browser_, id - IDC_ASS_SPACE_SELECT_0);
+      break;
+    }""",
+            ),
+        ],
     )
     patch_once(
         bcc_cc,
@@ -4313,9 +5407,6 @@ void ToggleCollapseVerticalTabs(BrowserWindowInterface* browser) {
     case IDC_ADD_NEW_TAB_RECENT_GROUP:
       AddNewTabToRecentGroup(browser_);
       break;
-    case IDC_UNFOCUS_TAB_GROUP:
-      ExitFocusMode(browser_, TabGroupFocusExitReason::kTabStripButton);
-      break;
     case IDC_WINDOW_CLOSE_TABS_TO_RIGHT:
       CloseTabsToRight(browser_);
       break;""",
@@ -4328,7 +5419,6 @@ void ToggleCollapseVerticalTabs(BrowserWindowInterface* browser) {
     case IDC_ADD_NEW_TAB_TO_GROUP:
     case IDC_GROUP_UNGROUPED_TABS:
     case IDC_ADD_NEW_TAB_RECENT_GROUP:
-    case IDC_UNFOCUS_TAB_GROUP:
     case IDC_WINDOW_CLOSE_TABS_TO_RIGHT:
       break;""",
     )
@@ -4344,9 +5434,9 @@ void ToggleCollapseVerticalTabs(BrowserWindowInterface* browser) {
     )
     patch_once(
         bcc_cc,
-        """    case IDC_SHOW_READING_MODE_SIDE_PANEL:
+        """    case IDC_SHOW_READING_MODE:
       break;""",
-        """    case IDC_SHOW_READING_MODE_SIDE_PANEL: {
+        """    case IDC_SHOW_READING_MODE: {
       // Yes. This is a separate feature from the reading list.
       read_anything::ReadAnythingEntryPointController::ShowUI(
           browser_, read_anything::mojom::ReadAnythingOpenTrigger::kAppMenu);
@@ -4371,7 +5461,7 @@ void ToggleCollapseVerticalTabs(BrowserWindowInterface* browser) {
                                    CustomizeChromeSection::kToolbar);
       break;
     }""",
-        """    case IDC_SHOW_READING_MODE_SIDE_PANEL:
+        """    case IDC_SHOW_READING_MODE:
       break;
     case IDC_SHOW_READING_MODE_KEYBOARD:
     case IDC_SHOW_CUSTOMIZE_CHROME_SIDE_PANEL:
@@ -4389,7 +5479,6 @@ void ToggleCollapseVerticalTabs(BrowserWindowInterface* browser) {
   command_updater_->UpdateCommandEnabled(IDC_CLOSE_TAB_GROUP, true);
   command_updater_->UpdateCommandEnabled(IDC_GROUP_UNGROUPED_TABS, true);
   command_updater_->UpdateCommandEnabled(IDC_ADD_NEW_TAB_RECENT_GROUP, true);
-  command_updater_->UpdateCommandEnabled(IDC_UNFOCUS_TAB_GROUP, true);
 
   // Omnibox commands
   command_updater_->UpdateCommandEnabled(IDC_SHOW_FULL_URLS, true);
@@ -4404,7 +5493,6 @@ void ToggleCollapseVerticalTabs(BrowserWindowInterface* browser) {
   command_updater_->UpdateCommandEnabled(IDC_CLOSE_TAB_GROUP, false);
   command_updater_->UpdateCommandEnabled(IDC_GROUP_UNGROUPED_TABS, false);
   command_updater_->UpdateCommandEnabled(IDC_ADD_NEW_TAB_RECENT_GROUP, false);
-  command_updater_->UpdateCommandEnabled(IDC_UNFOCUS_TAB_GROUP, false);
 
   // Omnibox commands
   command_updater_->UpdateCommandEnabled(IDC_SHOW_FULL_URLS, false);
@@ -4433,15 +5521,13 @@ void ToggleCollapseVerticalTabs(BrowserWindowInterface* browser) {
     patch_once(
         bcc_cc,
         "command_updater_->UpdateCommandEnabled(IDC_SHOW_READING_MODE_KEYBOARD, false);",
-        """  command_updater_->UpdateCommandEnabled(IDC_SHOW_READING_MODE_SIDE_PANEL,
-                                         true);
+        """  command_updater_->UpdateCommandEnabled(IDC_SHOW_READING_MODE, true);
   command_updater_->UpdateCommandEnabled(IDC_SHOW_READING_MODE_KEYBOARD, true);
   command_updater_->UpdateCommandEnabled(IDC_SHOW_CUSTOMIZE_CHROME_SIDE_PANEL,
                                          true);
   command_updater_->UpdateCommandEnabled(IDC_SHOW_CUSTOMIZE_CHROME_TOOLBAR,
                                          true);""",
-        """  command_updater_->UpdateCommandEnabled(IDC_SHOW_READING_MODE_SIDE_PANEL,
-                                         false);
+        """  command_updater_->UpdateCommandEnabled(IDC_SHOW_READING_MODE, false);
   command_updater_->UpdateCommandEnabled(IDC_SHOW_READING_MODE_KEYBOARD, false);
   command_updater_->UpdateCommandEnabled(IDC_SHOW_CUSTOMIZE_CHROME_SIDE_PANEL,
                                          false);
@@ -4488,6 +5574,30 @@ void ToggleCollapseVerticalTabs(BrowserWindowInterface* browser) {
     )
     patch_once(
         bcc_cc,
+        "command_updater_->UpdateCommandEnabled(IDC_ASS_SPACE_CREATE,",
+        "  command_updater_->UpdateCommandEnabled(IDC_ASS_COPY_FOR_AI, normal_window);",
+        """  command_updater_->UpdateCommandEnabled(IDC_ASS_COPY_FOR_AI, normal_window);
+  const bool space_cmds_enabled =
+      normal_window && !profile()->IsOffTheRecord();
+  command_updater_->UpdateCommandEnabled(IDC_ASS_SPACE_CREATE,
+                                         space_cmds_enabled);
+  command_updater_->UpdateCommandEnabled(IDC_ASS_SPACE_THEME,
+                                         space_cmds_enabled);
+  command_updater_->UpdateCommandEnabled(IDC_ASS_SPACE_RENAME,
+                                         space_cmds_enabled);
+  command_updater_->UpdateCommandEnabled(IDC_ASS_SPACE_ICON,
+                                         space_cmds_enabled);
+  command_updater_->UpdateCommandEnabled(IDC_ASS_SPACE_NEXT,
+                                         space_cmds_enabled);
+  command_updater_->UpdateCommandEnabled(IDC_ASS_SPACE_PREV,
+                                         space_cmds_enabled);
+  for (int sid = IDC_ASS_SPACE_SELECT_0; sid <= IDC_ASS_SPACE_SELECT_11;
+       ++sid) {
+    command_updater_->UpdateCommandEnabled(sid, space_cmds_enabled);
+  }""",
+    )
+    patch_once(
+        bcc_cc,
         "command_updater_->UpdateCommandEnabled(IDC_WINDOW_CLOSE_TABS_TO_RIGHT, false);",
         """  command_updater_->UpdateCommandEnabled(IDC_WINDOW_MUTE_SITE, normal_window);
   command_updater_->UpdateCommandEnabled(IDC_WINDOW_PIN_TAB, normal_window);
@@ -4512,13 +5622,53 @@ void ToggleCollapseVerticalTabs(BrowserWindowInterface* browser) {
           profile, IncognitoModePrefs::IncognitoModeType::kEnterprise));""",
         """  command_updater->UpdateCommandEnabled(IDC_NEW_ISOLATED_WINDOW, false);""",
     )
-    patch_once(
+    patch_variants(
         bcc_cc,
-        "command_updater_->UpdateCommandEnabled(IDC_WINDOW_GROUP_TAB, false);\n\n  // Page-related",
-        """  command_updater_->UpdateCommandEnabled(IDC_WINDOW_PIN_TAB, is_normal);
-  command_updater_->UpdateCommandEnabled(IDC_WINDOW_GROUP_TAB, is_normal);""",
-        """  command_updater_->UpdateCommandEnabled(IDC_WINDOW_PIN_TAB, is_normal);
+        "// Ass: disable copy/pin commands on blank ass://start and Incognito.",
+        [
+            (
+                """  command_updater_->UpdateCommandEnabled(IDC_WINDOW_PIN_TAB, is_normal);
   command_updater_->UpdateCommandEnabled(IDC_WINDOW_GROUP_TAB, false);""",
+                """  // Ass: disable copy/pin commands on blank ass://start and Incognito.
+  const bool ass_on_blank_start =
+      current_web_contents &&
+      ass_webui::IsAssBlankStartUrl(current_web_contents->GetVisibleURL());
+  command_updater_->UpdateCommandEnabled(
+      IDC_WINDOW_PIN_TAB,
+      is_normal && !profile()->IsOffTheRecord() && !ass_on_blank_start);
+  command_updater_->UpdateCommandEnabled(IDC_WINDOW_GROUP_TAB, false);
+  if (is_normal) {
+    const GURL& active_url = current_web_contents->GetVisibleURL();
+    const bool has_copyable_url =
+        !ass_on_blank_start && active_url.is_valid() && !active_url.is_empty();
+    command_updater_->UpdateCommandEnabled(IDC_ASS_COPY_CLEAN_URL,
+                                           has_copyable_url);
+    command_updater_->UpdateCommandEnabled(IDC_ASS_COPY_FOR_AI,
+                                           has_copyable_url);
+  }""",
+            ),
+            (
+                """  command_updater_->UpdateCommandEnabled(IDC_WINDOW_PIN_TAB, is_normal);
+  command_updater_->UpdateCommandEnabled(IDC_WINDOW_GROUP_TAB, is_normal);""",
+                """  // Ass: disable copy/pin commands on blank ass://start and Incognito.
+  const bool ass_on_blank_start =
+      current_web_contents &&
+      ass_webui::IsAssBlankStartUrl(current_web_contents->GetVisibleURL());
+  command_updater_->UpdateCommandEnabled(
+      IDC_WINDOW_PIN_TAB,
+      is_normal && !profile()->IsOffTheRecord() && !ass_on_blank_start);
+  command_updater_->UpdateCommandEnabled(IDC_WINDOW_GROUP_TAB, false);
+  if (is_normal) {
+    const GURL& active_url = current_web_contents->GetVisibleURL();
+    const bool has_copyable_url =
+        !ass_on_blank_start && active_url.is_valid() && !active_url.is_empty();
+    command_updater_->UpdateCommandEnabled(IDC_ASS_COPY_CLEAN_URL,
+                                           has_copyable_url);
+    command_updater_->UpdateCommandEnabled(IDC_ASS_COPY_FOR_AI,
+                                           has_copyable_url);
+  }""",
+            ),
+        ],
     )
     patch_once(
         bcc_cc,
@@ -4555,8 +5705,7 @@ void ToggleCollapseVerticalTabs(BrowserWindowInterface* browser) {
       browser_->GetType() != BrowserWindowInterface::Type::TYPE_NORMAL &&
           !is_fullscreen &&
           browser_->GetType() != BrowserWindowInterface::Type::TYPE_DEVTOOLS &&
-          browser_->GetType() !=
-              BrowserWindowInterface::Type::TYPE_PICTURE_IN_PICTURE);
+          browser_->GetType() != BrowserWindowInterface::Type::TYPE_FLOATING);
 
   // Focus various bits of UI
   command_updater_->UpdateCommandEnabled(IDC_FOCUS_TOOLBAR, show_main_ui);
@@ -4616,21 +5765,159 @@ void ToggleCollapseVerticalTabs(BrowserWindowInterface* browser) {
   command_updater_->UpdateCommandEnabled(IDC_GROUP_UNGROUPED_TABS, false);""",
     )
 
-    patch_once(
+    patch_variants(
         bnw_mac,
-        '#include "chrome/browser/ass_webui/ass_webui_controller.h"',
-        '#include "chrome/app/chrome_command_ids.h"',
-        '#include "chrome/app/chrome_command_ids.h"\n#include "chrome/browser/ass_webui/ass_webui_controller.h"',
+        '#include "chrome/browser/ass_webui/ass_webui_common.h"',
+        [
+            (
+                '#include "chrome/browser/ass_webui/ass_webui_controller.h"',
+                '#include "chrome/browser/ass_webui/ass_webui_common.h"\n#include "chrome/browser/ass_webui/ass_webui_controller.h"\n#include "content/public/browser/web_contents.h"',
+            ),
+            (
+                '#include "chrome/app/chrome_command_ids.h"',
+                '#include "chrome/app/chrome_command_ids.h"\n#include "chrome/browser/ass_webui/ass_webui_common.h"\n#include "chrome/browser/ass_webui/ass_webui_controller.h"\n#include "content/public/browser/web_contents.h"',
+            ),
+        ],
     )
-    patch_once(
+    patch_variants(
         bnw_mac,
-        "case IDC_ASS_COPY_CLEAN_URL:",
-        """    case IDC_WINDOW_MUTE_SITE:
-    case IDC_WINDOW_PIN_TAB: {""",
-        """    case IDC_ASS_COPY_CLEAN_URL:
+        "// Ass: per-tab & OTR command validation.",
+        [
+            (
+                """    case IDC_ASS_COPY_CLEAN_URL:
     case IDC_ASS_COPY_FOR_AI:
+    case IDC_ASS_SPACE_CREATE:
+    case IDC_ASS_SPACE_THEME:
+    case IDC_ASS_SPACE_RENAME:
+    case IDC_ASS_SPACE_ICON:
+    case IDC_ASS_SPACE_NEXT:
+    case IDC_ASS_SPACE_PREV:
+    case IDC_ASS_SPACE_SELECT_0:
+    case IDC_ASS_SPACE_SELECT_1:
+    case IDC_ASS_SPACE_SELECT_2:
+    case IDC_ASS_SPACE_SELECT_3:
+    case IDC_ASS_SPACE_SELECT_4:
+    case IDC_ASS_SPACE_SELECT_5:
+    case IDC_ASS_SPACE_SELECT_6:
+    case IDC_ASS_SPACE_SELECT_7:
+    case IDC_ASS_SPACE_SELECT_8:
+    case IDC_ASS_SPACE_SELECT_9:
+    case IDC_ASS_SPACE_SELECT_10:
+    case IDC_ASS_SPACE_SELECT_11:
     case IDC_WINDOW_MUTE_SITE:
     case IDC_WINDOW_PIN_TAB: {""",
+                """    case IDC_ASS_COPY_CLEAN_URL:
+    case IDC_ASS_COPY_FOR_AI: {
+      // Ass: per-tab & OTR command validation.
+      content::WebContents* active =
+          browser->GetTabStripModel()
+              ? browser->GetTabStripModel()->GetActiveWebContents()
+              : nullptr;
+      if (!active || ass_webui::IsAssBlankStartUrl(active->GetVisibleURL())) {
+        result->enable = false;
+      } else {
+        result->enable &= ![AppController.sharedController keyWindowIsModal];
+      }
+      break;
+    }
+    case IDC_ASS_SPACE_CREATE:
+    case IDC_ASS_SPACE_THEME:
+    case IDC_ASS_SPACE_RENAME:
+    case IDC_ASS_SPACE_ICON:
+    case IDC_ASS_SPACE_NEXT:
+    case IDC_ASS_SPACE_PREV:
+    case IDC_ASS_SPACE_SELECT_0:
+    case IDC_ASS_SPACE_SELECT_1:
+    case IDC_ASS_SPACE_SELECT_2:
+    case IDC_ASS_SPACE_SELECT_3:
+    case IDC_ASS_SPACE_SELECT_4:
+    case IDC_ASS_SPACE_SELECT_5:
+    case IDC_ASS_SPACE_SELECT_6:
+    case IDC_ASS_SPACE_SELECT_7:
+    case IDC_ASS_SPACE_SELECT_8:
+    case IDC_ASS_SPACE_SELECT_9:
+    case IDC_ASS_SPACE_SELECT_10:
+    case IDC_ASS_SPACE_SELECT_11: {
+      if (browser->GetProfile()->IsOffTheRecord()) {
+        result->enable = false;
+      } else {
+        result->enable &= ![AppController.sharedController keyWindowIsModal];
+      }
+      break;
+    }
+    case IDC_WINDOW_PIN_TAB: {
+      content::WebContents* active =
+          browser->GetTabStripModel()
+              ? browser->GetTabStripModel()->GetActiveWebContents()
+              : nullptr;
+      if (browser->GetProfile()->IsOffTheRecord() || !active ||
+          ass_webui::IsAssBlankStartUrl(active->GetVisibleURL())) {
+        result->enable = false;
+      } else {
+        result->enable &= ![AppController.sharedController keyWindowIsModal];
+      }
+      break;
+    }
+    case IDC_WINDOW_MUTE_SITE: {""",
+            ),
+            (
+                """    case IDC_WINDOW_MUTE_SITE:
+    case IDC_WINDOW_PIN_TAB: {""",
+                """    case IDC_ASS_COPY_CLEAN_URL:
+    case IDC_ASS_COPY_FOR_AI: {
+      // Ass: per-tab & OTR command validation.
+      content::WebContents* active =
+          browser->GetTabStripModel()
+              ? browser->GetTabStripModel()->GetActiveWebContents()
+              : nullptr;
+      if (!active || ass_webui::IsAssBlankStartUrl(active->GetVisibleURL())) {
+        result->enable = false;
+      } else {
+        result->enable &= ![AppController.sharedController keyWindowIsModal];
+      }
+      break;
+    }
+    case IDC_ASS_SPACE_CREATE:
+    case IDC_ASS_SPACE_THEME:
+    case IDC_ASS_SPACE_RENAME:
+    case IDC_ASS_SPACE_ICON:
+    case IDC_ASS_SPACE_NEXT:
+    case IDC_ASS_SPACE_PREV:
+    case IDC_ASS_SPACE_SELECT_0:
+    case IDC_ASS_SPACE_SELECT_1:
+    case IDC_ASS_SPACE_SELECT_2:
+    case IDC_ASS_SPACE_SELECT_3:
+    case IDC_ASS_SPACE_SELECT_4:
+    case IDC_ASS_SPACE_SELECT_5:
+    case IDC_ASS_SPACE_SELECT_6:
+    case IDC_ASS_SPACE_SELECT_7:
+    case IDC_ASS_SPACE_SELECT_8:
+    case IDC_ASS_SPACE_SELECT_9:
+    case IDC_ASS_SPACE_SELECT_10:
+    case IDC_ASS_SPACE_SELECT_11: {
+      if (browser->GetProfile()->IsOffTheRecord()) {
+        result->enable = false;
+      } else {
+        result->enable &= ![AppController.sharedController keyWindowIsModal];
+      }
+      break;
+    }
+    case IDC_WINDOW_PIN_TAB: {
+      content::WebContents* active =
+          browser->GetTabStripModel()
+              ? browser->GetTabStripModel()->GetActiveWebContents()
+              : nullptr;
+      if (browser->GetProfile()->IsOffTheRecord() || !active ||
+          ass_webui::IsAssBlankStartUrl(active->GetVisibleURL())) {
+        result->enable = false;
+      } else {
+        result->enable &= ![AppController.sharedController keyWindowIsModal];
+      }
+      break;
+    }
+    case IDC_WINDOW_MUTE_SITE: {""",
+            ),
+        ],
     )
     patch_once(
         bnw_mac,
@@ -4723,9 +6010,12 @@ void ToggleCollapseVerticalTabs(BrowserWindowInterface* browser) {
               },
               bwi),
           kActionTabSearch, IDS_TAB_SEARCH_MENU, IDS_TAB_SEARCH_MENU,
-          features::IsRoundedIconsEnabled()
-              ? vector_icons::kKeyboardArrowDownIcon
-              : vector_icons::kExpandMoreOldIcon)
+          organizer_panel::IsOrganizerPanelFeatureEnabled()
+              ? (features::IsRoundedIconsEnabled() ? kManageSearchIcon
+                                                   : kTabSearchTabStripOldIcon)
+              : (features::IsRoundedIconsEnabled()
+                     ? vector_icons::kKeyboardArrowDownIcon
+                     : vector_icons::kExpandMoreOldIcon))
           .SetProperty(
               actions::kActionItemPinnableKey,
               static_cast<std::underlying_type_t<actions::ActionPinnableState>>(
@@ -4993,8 +6283,10 @@ void RenderViewContextMenu::AppendReadAnythingItem() {
     return;
   }
 
-  // Show Read Anything option if it's not already open in the side panel.
-  if (IsNormalBrowser() && !IsReadAnythingEntryShowing(GetBrowser())) {
+  // Show Read Anything option if it's not already open.
+  if (IsNormalBrowser() &&
+      !read_anything::ReadAnythingEntryPointController::IsUIShowing(
+          GetBrowser())) {
     menu_model_.AddItemWithStringId(IDC_CONTENT_CONTEXT_OPEN_IN_READING_MODE,
                                     IDS_CONTENT_CONTEXT_READING_MODE);
 
@@ -5041,22 +6333,23 @@ void RenderViewContextMenu::AppendReadAnythingItem() {}""",
       return;
     }
 
-    // Check both params so that the submenu is not used if there is only one
-    // subitem.
+    Profile* const profile = GetProfile();
+    const bool show_ask_google =
+        contextual_tasks::ShouldShowAskGoogleContextMenu(profile);
     const bool use_submenu =
-        contextual_tasks::kContextualTasksContextMenuSubmenu.Get() &&
-        contextual_tasks::kContextualTasksContextMenuShowAskGoogle.Get();
+        contextual_tasks::ShouldUseContextualTasksContextMenuSubmenu(profile);
     ui::SimpleMenuModel* target_model =
         use_submenu ? &contextual_tasks_submenu_model_ : &menu_model_;
 
-    if (contextual_tasks::kContextualTasksContextMenuShowAskGoogle.Get()) {
+    const ui::ImageModel ask_google_icon = ui::ImageModel::FromVectorIcon(
+        features::IsRoundedIconsEnabled() ? omnibox::kSearchSparkIcon
+                                          : omnibox::kSearchSparkOldIcon,
+        ui::kColorMenuIcon, kTabMenuIconSize);
+
+    if (show_ask_google) {
       target_model->AddItemWithStringIdAndIcon(
           IDC_CONTENT_CONTEXT_ASK_GOOGLE_ABOUT_THIS_PAGE,
-          IDS_CONTEXTUAL_SEARCH_ASK_GOOGLE_ABOUT_THIS_PAGE,
-          ui::ImageModel::FromVectorIcon(features::IsRoundedIconsEnabled()
-                                             ? omnibox::kSearchSparkIcon
-                                             : omnibox::kSearchSparkOldIcon,
-                                         ui::kColorMenuIcon, kTabMenuIconSize));
+          IDS_CONTEXTUAL_SEARCH_ASK_GOOGLE_ABOUT_THIS_PAGE, ask_google_icon);
       const int ask_google_command_index =
           target_model
               ->GetIndexOfCommandId(
@@ -5064,6 +6357,11 @@ void RenderViewContextMenu::AppendReadAnythingItem() {}""",
               .value();
       target_model->SetElementIdentifierAt(ask_google_command_index,
                                            kAskGoogleAboutThisPageItem);
+      target_model->SetIsNewFeatureAt(
+          ask_google_command_index,
+          UserEducationService::MaybeShowNewBadge(
+              GetBrowserContext(),
+              contextual_tasks::kContextualTasksUpdatedEntryPoints));
     }
 
     target_model->AddItemWithStringIdAndIcon(
@@ -5078,10 +6376,10 @@ void RenderViewContextMenu::AppendReadAnythingItem() {}""",
 
     // If using the submenu, attach it to the parent menu model.
     if (use_submenu) {
-      menu_model_.AddSubMenuWithStringId(
+      menu_model_.AddSubMenuWithStringIdAndIcon(
           IDC_CONTENT_CONTEXT_CONTEXTUAL_TASKS_SUBMENU,
           IDS_CONTEXTUAL_SEARCH_SEARCH_WITH_GOOGLE,
-          &contextual_tasks_submenu_model_);
+          &contextual_tasks_submenu_model_, ask_google_icon);
       const int submenu_index =
           menu_model_
               .GetIndexOfCommandId(IDC_CONTENT_CONTEXT_CONTEXTUAL_TASKS_SUBMENU)
@@ -5146,6 +6444,400 @@ void RenderViewContextMenu::AppendReadAnythingItem() {}""",
   // Ass: Lens region search query disabled.
   return false;
 }""",
+    )
+
+    # 31. Strip stock Chromium Zoom bubble & Bookmark added bubble -> route to
+    # Ass native Liquid Glass Zoom HUD (top-right of webpage) and Ass Bookmark
+    # popover.
+    loc_bar_gn = os.path.join(
+        src, "chrome", "browser", "ui", "views", "location_bar", "BUILD.gn"
+    )
+    patch_once(
+        loc_bar_gn,
+        '"//chrome/browser/ass_sidebar",',
+        '      "//chrome/browser/themes",\n',
+        '      "//chrome/browser/ass_sidebar",\n      "//chrome/browser/themes",\n',
+    )
+    zoom_coord_cc = os.path.join(
+        src,
+        "chrome",
+        "browser",
+        "ui",
+        "views",
+        "location_bar",
+        "zoom_bubble_coordinator.cc",
+    )
+    patch_once(
+        zoom_coord_cc,
+        '#include "chrome/browser/ass_sidebar/ass_sidebar_view.h"',
+        '#include "chrome/browser/ui/views/location_bar/zoom_bubble_coordinator.h"',
+        '#include "chrome/browser/ui/views/location_bar/zoom_bubble_coordinator.h"\n#include "chrome/browser/ass_sidebar/ass_sidebar_view.h"',
+    )
+    patch_once(
+        zoom_coord_cc,
+        "// Ass: route zoom bubble to Ass Liquid Glass Zoom HUD.",
+        """void ZoomBubbleCoordinator::Show(
+    content::WebContents* contents,
+    LocationBarBubbleDelegateView::DisplayReason reason) {
+  if (!browser_->GetActiveTabInterface()) {
+    return;
+  }""",
+        """void ZoomBubbleCoordinator::Show(
+    content::WebContents* contents,
+    LocationBarBubbleDelegateView::DisplayReason reason) {
+  if (!browser_->GetActiveTabInterface()) {
+    return;
+  }
+  // Ass: route zoom bubble to Ass Liquid Glass Zoom HUD.
+  if (auto* sidebar =
+          ass_sidebar::AssSidebarView::FromBrowser(base::to_address(browser_))) {
+    sidebar->ShowZoomHud(contents);
+    return;
+  }""",
+    )
+    patch_once(
+        zoom_coord_cc,
+        "// Ass: hide Ass Zoom HUD on coordinator Hide().",
+        """void ZoomBubbleCoordinator::Hide() {
+  // Do not gate this on IsShowing(): that also requires the widget to be""",
+        """void ZoomBubbleCoordinator::Hide() {
+  // Ass: hide Ass Zoom HUD on coordinator Hide().
+  if (auto* sidebar =
+          ass_sidebar::AssSidebarView::FromBrowser(base::to_address(browser_))) {
+    sidebar->HideZoomHud();
+  }
+  // Do not gate this on IsShowing(): that also requires the widget to be""",
+    )
+
+    bm_views_gn = os.path.join(
+        src, "chrome", "browser", "ui", "views", "bookmarks", "BUILD.gn"
+    )
+    patch_once(
+        bm_views_gn,
+        '"//chrome/browser/ass_sidebar",',
+        '    "//chrome/browser/bookmarks",\n',
+        '    "//chrome/browser/ass_sidebar",\n    "//chrome/browser/bookmarks",\n',
+    )
+    bm_bubble_cc = os.path.join(
+        src,
+        "chrome",
+        "browser",
+        "ui",
+        "views",
+        "bookmarks",
+        "bookmark_bubble_view.cc",
+    )
+    patch_once(
+        bm_bubble_cc,
+        '#include "chrome/browser/ass_sidebar/ass_sidebar_view.h"',
+        '#include "chrome/browser/ui/views/bookmarks/bookmark_bubble_view.h"',
+        '#include "chrome/browser/ui/views/bookmarks/bookmark_bubble_view.h"\n#include "chrome/browser/ass_sidebar/ass_sidebar_view.h"',
+    )
+    patch_once(
+        bm_bubble_cc,
+        "// Ass: route Bookmark added bubble to Ass Bookmark popover.",
+        """void BookmarkBubbleView::ShowBubble(
+    views::BubbleAnchor bubble_anchor,
+    content::WebContents* web_contents,
+    page_actions::PageActionViewInterface* highlighted_button,
+    BrowserWindowInterface* browser,
+    const GURL& url,
+    bool already_bookmarked) {
+  if (bookmark_bubble_) {
+    return;
+  }""",
+        """void BookmarkBubbleView::ShowBubble(
+    views::BubbleAnchor bubble_anchor,
+    content::WebContents* web_contents,
+    page_actions::PageActionViewInterface* highlighted_button,
+    BrowserWindowInterface* browser,
+    const GURL& url,
+    bool already_bookmarked) {
+  // Ass: route Bookmark added bubble to Ass Bookmark popover.
+  if (auto* sidebar = ass_sidebar::AssSidebarView::FromBrowser(browser)) {
+    sidebar->OpenBookmarkPopover(url, already_bookmarked);
+    return;
+  }
+  if (bookmark_bubble_) {
+    return;
+  }""",
+    )
+
+    # 30. Card #208 (PQ2): Opt-in Strict Post-Quantum Mode (post-handshake,
+    #     pre-HTTP-request enforcement + monochrome interstitial) and user-
+    #     controlled CNSA 2.0 preference. Uses unused net::ERR_SSL_OBSOLETE_CIPHER
+    #     so net/base/net_error_list.h stays completely untouched.
+    ssl_config_mojom = os.path.join(
+        src, "services", "network", "public", "mojom", "ssl_config.mojom"
+    )
+    patch_once(
+        ssl_config_mojom,
+        "bool strict_post_quantum_kex = false;",
+        "  TimeBoundTrustAnchorIDs? time_bound_trust_anchor_ids;\n\n"
+        "  // TLS Trust Anchor IDs that are configured as trusted, encoded in the TLS\n"
+        "  // list binary representation.\n"
+        "  array<uint8> trust_anchor_ids;\n"
+        "};",
+        "  TimeBoundTrustAnchorIDs? time_bound_trust_anchor_ids;\n\n"
+        "  // TLS Trust Anchor IDs that are configured as trusted, encoded in the TLS\n"
+        "  // list binary representation.\n"
+        "  array<uint8> trust_anchor_ids;\n\n"
+        "  // Ass: Opt-in Strict Post-Quantum Mode (enforced post-handshake before\n"
+        "  // sending HTTP request bytes, without altering the TLS ClientHello).\n"
+        "  bool strict_post_quantum_kex = false;\n"
+        "  array<string> strict_pq_allowed_hosts;\n"
+        "};",
+    )
+
+    ssl_config_service_h = os.path.join(src, "net", "ssl", "ssl_config_service.h")
+    patch_once(
+        ssl_config_service_h,
+        "bool strict_post_quantum_kex = false;",
+        "  // TLS Trust Anchor IDs that are configured as trusted, in TLS encoded form.\n"
+        "  // This should be used if `time_bound_trust_anchor_ids` is not present or if\n"
+        "  // the system time is after `time_bound_trust_anchor_ids->max_usable_time`.\n"
+        "  std::vector<uint8_t> trust_anchor_ids;\n"
+        "};",
+        "  // TLS Trust Anchor IDs that are configured as trusted, in TLS encoded form.\n"
+        "  // This should be used if `time_bound_trust_anchor_ids` is not present or if\n"
+        "  // the system time is after `time_bound_trust_anchor_ids->max_usable_time`.\n"
+        "  std::vector<uint8_t> trust_anchor_ids;\n\n"
+        "  // Ass: Opt-in Strict Post-Quantum Mode (post-handshake, pre-request).\n"
+        "  bool strict_post_quantum_kex = false;\n"
+        "  std::vector<std::string> strict_pq_allowed_hosts;\n"
+        "};",
+    )
+
+    ssl_config_converter_cc = os.path.join(
+        src, "services", "network", "ssl_config_type_converter.cc"
+    )
+    patch_once(
+        ssl_config_converter_cc,
+        "net_config.strict_post_quantum_kex = mojo_config->strict_post_quantum_kex;",
+        "  net_config.trust_anchor_ids = mojo_config->trust_anchor_ids;\n\n"
+        "  return net_config;",
+        "  net_config.trust_anchor_ids = mojo_config->trust_anchor_ids;\n"
+        "  net_config.strict_post_quantum_kex = mojo_config->strict_post_quantum_kex;\n"
+        "  net_config.strict_pq_allowed_hosts = mojo_config->strict_pq_allowed_hosts;\n\n"
+        "  return net_config;",
+    )
+
+    http_network_txn_cc = os.path.join(
+        src, "net", "http", "http_network_transaction.cc"
+    )
+    patch_once(
+        http_network_txn_cc,
+        "// Ass: Strict Post-Quantum Mode post-handshake check",
+        """  if (connected_callback_.is_null()) {
+    return OK;
+  }
+
+  // Fire off notification that we have successfully connected.
+  TransportType type = TransportType::kDirect;
+  if (!proxy_info_.is_direct()) {
+    type = TransportType::kProxied;
+  }
+
+  bool is_issued_by_known_root = false;
+  if (IsSecureRequest()) {
+    SSLInfo ssl_info;
+    CHECK(stream_);
+    stream_->GetSSLInfo(&ssl_info);
+    is_issued_by_known_root = ssl_info.is_issued_by_known_root;
+  }""",
+        """  bool is_issued_by_known_root = false;
+  if (IsSecureRequest()) {
+    SSLInfo ssl_info;
+    CHECK(stream_);
+    stream_->GetSSLInfo(&ssl_info);
+    is_issued_by_known_root = ssl_info.is_issued_by_known_root;
+    // Ass: Strict Post-Quantum Mode post-handshake check (before sending any
+    // HTTP request bytes, while keeping the TLS ClientHello identical to Chrome).
+    const SSLContextConfig& ssl_ctx_cfg =
+        session_->ssl_config_service()->GetSSLContextConfig();
+    if (ssl_ctx_cfg.strict_post_quantum_kex &&
+        ssl_info.key_exchange_group != 0x11ec &&
+        ssl_info.key_exchange_group != 0x0202) {
+      std::string host_lower = base::ToLowerASCII(request_->url.GetHost());
+      bool allowed = false;
+      for (const std::string& h : ssl_ctx_cfg.strict_pq_allowed_hosts) {
+        if (h == host_lower) {
+          allowed = true;
+          break;
+        }
+      }
+      if (!allowed) {
+        response_.ssl_info = ssl_info;
+        stream_->Close(/*not_reusable=*/true);
+        return ERR_SSL_OBSOLETE_CIPHER;
+      }
+    }
+  }
+
+  if (connected_callback_.is_null()) {
+    return OK;
+  }
+
+  // Fire off notification that we have successfully connected.
+  TransportType type = TransportType::kDirect;
+  if (!proxy_info_.is_direct()) {
+    type = TransportType::kProxied;
+  }""",
+    )
+
+    url_loader_cc = os.path.join(src, "services", "network", "url_loader.cc")
+    patch_once(
+        url_loader_cc,
+        "error_code == net::ERR_SSL_OBSOLETE_CIPHER",
+        """    if ((options_ & mojom::kURLLoadOptionSendSSLInfoForCertificateError) &&
+        net::IsCertStatusError(url_request_->ssl_info().cert_status)) {
+      status.ssl_info = url_request_->ssl_info();
+    }""",
+        """    if (((options_ & mojom::kURLLoadOptionSendSSLInfoForCertificateError) &&
+         net::IsCertStatusError(url_request_->ssl_info().cert_status)) ||
+        error_code == net::ERR_SSL_OBSOLETE_CIPHER) {
+      status.ssl_info = url_request_->ssl_info();
+    }""",
+    )
+
+    ssl_config_mgr_cc = os.path.join(
+        src, "chrome", "browser", "ssl", "ssl_config_service_manager.cc"
+    )
+    patch_once(
+        ssl_config_mgr_cc,
+        "// Ass: honor user-selected CNSA 2.0 preference",
+        """  if (key_exchange_compliance_pref.IsManaged()) {
+    config->named_groups_preset =
+        key_exchange_compliance_pref.GetValue() == kPrefStringValueCnsa2
+            ? network::mojom::SSLNamedGroupsPreset::kCnsa2
+            : network::mojom::SSLNamedGroupsPreset::kDefault;
+  }
+
+  if (tls13_cipher_compliance_pref.IsManaged()) {
+    config->tls13_cipher_prefer_aes_256 =
+        tls13_cipher_compliance_pref.GetValue() == kPrefStringValueCnsa;
+  }""",
+        """  // Ass: honor user-selected CNSA 2.0 preference alongside managed policy.
+  if (key_exchange_compliance_pref.IsManaged() ||
+      key_exchange_compliance_pref.GetValue() == kPrefStringValueCnsa2) {
+    config->named_groups_preset =
+        key_exchange_compliance_pref.GetValue() == kPrefStringValueCnsa2
+            ? network::mojom::SSLNamedGroupsPreset::kCnsa2
+            : network::mojom::SSLNamedGroupsPreset::kDefault;
+  }
+
+  if (tls13_cipher_compliance_pref.IsManaged() ||
+      tls13_cipher_compliance_pref.GetValue() == kPrefStringValueCnsa) {
+    config->tls13_cipher_prefer_aes_256 =
+        tls13_cipher_compliance_pref.GetValue() == kPrefStringValueCnsa;
+  }""",
+    )
+
+    profile_net_ctx_cc = os.path.join(
+        src, "chrome", "browser", "net", "profile_network_context_service.cc"
+    )
+    patch_once(
+        profile_net_ctx_cc,
+        '"ass.privacy.strict_pq_mode"',
+        """  pref_change_registrar_.Init(profile_prefs);""",
+        """  pref_change_registrar_.Init(profile_prefs);
+  // Ass: observe opt-in Strict Post-Quantum Mode and per-site allowlist.
+  if (profile_prefs->FindPreference("ass.privacy.strict_pq_mode")) {
+    pref_change_registrar_.Add("ass.privacy.strict_pq_mode",
+                               ssl_compliance_changed_callback);
+  }
+  if (profile_prefs->FindPreference("ass.privacy.strict_pq_allowlist")) {
+    pref_change_registrar_.Add("ass.privacy.strict_pq_allowlist",
+                               ssl_compliance_changed_callback);
+  }""",
+    )
+    patch_once(
+        profile_net_ctx_cc,
+        "config->strict_post_quantum_kex",
+        """void ProfileNetworkContextService::ConfigureSSLComplianceSettings(
+    network::mojom::SSLConfig* config) const {
+  SSLConfigServiceManager::ConfigureSSLComplianceSettings(
+      profile_key_exchange_compliance_, profile_tls13_cipher_compliance_,
+      config);
+}""",
+        """void ProfileNetworkContextService::ConfigureSSLComplianceSettings(
+    network::mojom::SSLConfig* config) const {
+  SSLConfigServiceManager::ConfigureSSLComplianceSettings(
+      profile_key_exchange_compliance_, profile_tls13_cipher_compliance_,
+      config);
+  const PrefService* prefs = profile_ ? profile_->GetPrefs() : nullptr;
+  if (prefs && prefs->FindPreference("ass.privacy.strict_pq_mode")) {
+    config->strict_post_quantum_kex =
+        prefs->GetBoolean("ass.privacy.strict_pq_mode");
+  }
+  if (prefs && prefs->FindPreference("ass.privacy.strict_pq_allowlist")) {
+    config->strict_pq_allowed_hosts.clear();
+    for (const base::Value& entry :
+         prefs->GetList("ass.privacy.strict_pq_allowlist")) {
+      if (entry.is_string() && !entry.GetString().empty()) {
+        config->strict_pq_allowed_hosts.push_back(
+            base::ToLowerASCII(entry.GetString()));
+      }
+    }
+  }
+}""",
+    )
+
+    nav_throttles_cc = os.path.join(
+        src,
+        "chrome",
+        "browser",
+        "chrome_content_browser_client_navigation_throttles.cc",
+    )
+    patch_once(
+        nav_throttles_cc,
+        '#include "chrome/browser/ass_webui/ass_pq_throttle.h"',
+        '#include "chrome/browser/actor/actor_navigation_throttle.h"',
+        '#include "chrome/browser/actor/actor_navigation_throttle.h"\n'
+        '#include "chrome/browser/ass_webui/ass_pq_throttle.h"',
+    )
+    patch_once(
+        nav_throttles_cc,
+        "ass_webui::AssStrictPqNavigationThrottle::MaybeCreateAndAdd(registry);",
+        """  registry.AddThrottle(std::make_unique<SSLErrorNavigationThrottle>(
+      registry, base::BindOnce(&HandleSSLErrorWrapper),
+      base::BindOnce(&IsInWebApp),
+      base::BindOnce(
+          &ShouldIgnoreSslInterstitialBecauseNavigationDefaultedToHttps)));""",
+        """  registry.AddThrottle(std::make_unique<SSLErrorNavigationThrottle>(
+      registry, base::BindOnce(&HandleSSLErrorWrapper),
+      base::BindOnce(&IsInWebApp),
+      base::BindOnce(
+          &ShouldIgnoreSslInterstitialBecauseNavigationDefaultedToHttps)));
+  ass_webui::AssStrictPqNavigationThrottle::MaybeCreateAndAdd(registry);""",
+    )
+
+    # Replace Chromium's default Material-Blue HTTPS-Only Mode interstitial
+    # (`http://neverssl.com`, etc.) with Ass's monochrome consumer warning page.
+    blocking_factory_cc = os.path.join(
+        src,
+        "chrome",
+        "browser",
+        "ssl",
+        "chrome_security_blocking_page_factory.cc",
+    )
+    patch_once(
+        blocking_factory_cc,
+        '#include "chrome/browser/ass_webui/ass_pq_throttle.h"',
+        '#include "chrome/browser/ssl/https_only_mode_controller_client.h"',
+        '#include "chrome/browser/ass_webui/ass_pq_throttle.h"\n'
+        '#include "chrome/browser/ssl/https_only_mode_controller_client.h"',
+    )
+    patch_once(
+        blocking_factory_cc,
+        "ass_webui::CreateAssHttpsOnlyModeBlockingPage(",
+        """  auto page =
+      std::make_unique<security_interstitials::HttpsOnlyModeBlockingPage>(
+          web_contents, request_url, std::move(client), interstitial_state,
+          metrics_callback);""",
+        """  auto page = ass_webui::CreateAssHttpsOnlyModeBlockingPage(
+      web_contents, request_url, std::move(client), interstitial_state,
+      metrics_callback);""",
     )
 
     print("wire_chromium.py: OK — all Chromium 156 Ass hooks applied.")

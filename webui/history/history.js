@@ -20,6 +20,32 @@
   const SVG_NS = 'http://www.w3.org/2000/svg';
   const MAX_COUNT = 250;
   const DEBOUNCE_MS = 120;
+  const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
+  const numFmt = new Intl.NumberFormat();
+  const pluralRules = new Intl.PluralRules();
+  const graphemeSeg = typeof Intl !== 'undefined' && Intl.Segmenter
+    ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+    : null;
+  const prefersReducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const fmtNum = (n) => numFmt.format(Number.isFinite(n) ? n : 0);
+  const plural = (n, one, other) => fmtNum(n) + ' ' + (pluralRules.select(n) === 'one' ? one : other);
+  const graphemes = (text) => (graphemeSeg ? Array.from(graphemeSeg.segment(text), (s) => s.segment) : Array.from(text));
+  const fmtDate = (ms) => {
+    if (!Number.isFinite(ms) || ms <= 0) return '';
+    const d = new Date(ms);
+    const sameYear = d.getFullYear() === new Date().getFullYear();
+    return new Intl.DateTimeFormat(undefined, {
+      month: 'short',
+      day: 'numeric',
+      ...(sameYear ? {} : { year: 'numeric' }),
+    }).format(d);
+  };
+  const dateLabelOf = (e) => {
+    if (!Number.isFinite(e.visitTimeMs) || e.visitTimeMs <= 0) return '';
+    if (Date.now() - e.visitTimeMs > SEVEN_DAYS_MS) return fmtDate(e.visitTimeMs);
+    return e.dateLabel;
+  };
+  const timeLabelOf = (e) => (Number.isFinite(e.visitTimeMs) && e.visitTimeMs > 0 ? e.timeLabel : '');
 
   if (!live) {
     const tone = params.get('tone');
@@ -49,21 +75,24 @@
     const dateLabel = { today: 'Today', yesterday: 'Yesterday' }[group] || extra.dateLabel || '';
     return { url, title, host, group, timeLabel, dateLabel, visitCount: 1, ...extra };
   };
+  const NOW = Date.now();
+  const HOUR_MS = 3600000;
+  const DAY_MS = 86400000;
   const SAMPLES = [
-    sample('today', '5:18 AM', 'Pull requests · ass-browser/ass', 'https://github.com/ass-browser/ass/pulls', { visitCount: 6 }),
-    sample('today', '5:02 AM', 'CSS color-mix() — MDN', 'https://developer.mozilla.org/en-US/docs/Web/CSS/color_value/color-mix'),
-    sample('today', '4:47 AM', 'Trusted Types — web.dev', 'https://web.dev/articles/trusted-types'),
-    sample('today', '4:31 AM', 'Linear — Inbox', 'https://linear.app/ass/inbox', { visitCount: 3 }),
-    sample('today', '1:12 AM', 'Chromium Code Search', 'https://source.chromium.org/chromium/chromium/src'),
-    sample('yesterday', '11:58 PM', 'The Rust Programming Language', 'https://doc.rust-lang.org/book/'),
-    sample('yesterday', '9:40 PM', 'Hacker News', 'https://news.ycombinator.com/', { visitCount: 4 }),
-    sample('yesterday', '6:15 PM', '10-day forecast — Weather', 'https://weather.com/weather/tenday/'),
-    sample('yesterday', '2:03 PM', '', 'https://example.com/untitled'),
-    sample('earlier', '8:22 PM', 'Apple Human Interface Guidelines', 'https://developer.apple.com/design/human-interface-guidelines/', { dateLabel: 'Nov 29' }),
-    sample('earlier', '3:10 PM', 'docs.rs — tokio', 'https://docs.rs/tokio/latest/tokio/', { dateLabel: 'Nov 29' }),
-    sample('earlier', '10:44 AM', 'Figma — ass shell UI', 'https://www.figma.com/design/ass-shell', { dateLabel: 'Nov 27' }),
-    sample('earlier', '7:05 PM', 'views::Widget class reference', 'https://chromium.googlesource.com/chromium/src/+/main/ui/views/widget/', { dateLabel: 'Nov 24' }),
-  ].map((e, i) => ({ ...e, visitTimeMs: 1764570000000 - i * 3600000, dateKey: e.dateLabel || e.group }));
+    sample('today', '5:18 AM', 'Pull requests · ass-browser/ass', 'https://github.com/ass-browser/ass/pulls', { visitCount: 6, visitTimeMs: NOW - 1 * HOUR_MS }),
+    sample('today', '5:02 AM', 'CSS color-mix() — MDN', 'https://developer.mozilla.org/en-US/docs/Web/CSS/color_value/color-mix', { visitTimeMs: NOW - 2 * HOUR_MS }),
+    sample('today', '4:47 AM', 'Trusted Types — web.dev', 'https://web.dev/articles/trusted-types', { visitTimeMs: NOW - 3 * HOUR_MS }),
+    sample('today', '4:31 AM', 'Linear — Inbox', 'https://linear.app/ass/inbox', { visitCount: 3, visitTimeMs: NOW - 4 * HOUR_MS }),
+    sample('today', '1:12 AM', 'Chromium Code Search', 'https://source.chromium.org/chromium/chromium/src', { visitTimeMs: NOW - 5 * HOUR_MS }),
+    sample('yesterday', '11:58 PM', 'The Rust Programming Language', 'https://doc.rust-lang.org/book/', { visitTimeMs: NOW - DAY_MS }),
+    sample('yesterday', '9:40 PM', 'Hacker News', 'https://news.ycombinator.com/', { visitCount: 4, visitTimeMs: NOW - DAY_MS - 2 * HOUR_MS }),
+    sample('yesterday', '6:15 PM', '10-day forecast — Weather', 'https://weather.com/weather/tenday/', { visitTimeMs: NOW - DAY_MS - 4 * HOUR_MS }),
+    sample('yesterday', '2:03 PM', '', 'https://example.com/untitled', { visitTimeMs: NOW - DAY_MS - 6 * HOUR_MS }),
+    sample('earlier', '8:22 PM', 'Apple Human Interface Guidelines', 'https://developer.apple.com/design/human-interface-guidelines/', { dateLabel: '9 days ago', visitTimeMs: NOW - 9 * DAY_MS }),
+    sample('earlier', '3:10 PM', 'docs.rs — tokio', 'https://docs.rs/tokio/latest/tokio/', { dateLabel: '10 days ago', visitTimeMs: NOW - 10 * DAY_MS }),
+    sample('earlier', '10:44 AM', 'Figma — ass shell UI', 'https://www.figma.com/design/ass-shell', { dateLabel: '12 days ago', visitTimeMs: NOW - 12 * DAY_MS }),
+    sample('earlier', '7:05 PM', 'views::Widget class reference', 'https://chromium.googlesource.com/chromium/src/+/main/ui/views/widget/', { dateLabel: '15 days ago', visitTimeMs: NOW - 15 * DAY_MS }),
+  ].map((e) => ({ ...e, dateKey: e.dateLabel || e.group }));
 
   // ---- State -----------------------------------------------------------------
   let entries = [];
@@ -181,8 +210,8 @@
   // ---- Rows -------------------------------------------------------------------------------
   function monogram(entry) {
     const base = (entry.host || entry.url.replace(/^[a-z]+:\/\//i, '')).replace(/^www\./i, '');
-    const ch = Array.from(base.replace(/[^\p{L}\p{N}]/gu, ''))[0];
-    return (ch || '?').toUpperCase();
+    const ch = graphemes(base).find((g) => /\p{L}|\p{N}/u.test(g));
+    return (ch || '?').toLocaleUpperCase();
   }
 
   function createRow(key) {
@@ -195,7 +224,9 @@
     mono.setAttribute('aria-hidden', 'true');
     const text = el('span', 'hi-text');
     const name = el('span', 'hi-name');
+    name.setAttribute('dir', 'auto');
     const sub = el('span', 'hi-sub');
+    sub.setAttribute('dir', 'auto');
     text.append(name, sub);
     const time = el('span', 'hi-time num');
     openBtn.append(mono, text, time);
@@ -259,12 +290,14 @@
     row.entry = entry;
     const title = entry.title || entry.host || entry.url;
     const place = entry.host || entry.url;
+    const dLabel = dateLabelOf(entry);
+    const tLabel = timeLabelOf(entry);
     setIcon(row, entry);
     row.name.textContent = title;
-    row.sub.textContent = entry.group === 'earlier' && entry.dateLabel ? entry.dateLabel + ' · ' + place : place;
-    row.time.textContent = entry.timeLabel;
+    row.sub.textContent = entry.group === 'earlier' && dLabel ? dLabel + ' · ' + place : place;
+    row.time.textContent = tLabel;
     row.open.title = title + '\n' + entry.url;
-    row.open.setAttribute('aria-label', title + ', ' + place + (entry.timeLabel ? ', ' + entry.timeLabel : ''));
+    row.open.setAttribute('aria-label', title + ', ' + place + (tLabel ? ', ' + tLabel : ''));
     row.del.setAttribute('aria-label', 'Remove ' + title + ' from history');
     row.del.title = 'Remove from history';
   }
@@ -272,9 +305,21 @@
   // ---- Rendering ------------------------------------------------------------------------------
   const visible = () => entries.filter((e) => !pendingDeletes.has(keyOf(e)));
 
+  const scrollBox = $('scroll');
+  function updateScrollFades() {
+    if (!scrollBox) return;
+    scrollBox.dataset.canScrollBottom = String(scrollBox.scrollTop + scrollBox.clientHeight < scrollBox.scrollHeight - 2);
+  }
+  if (scrollBox) {
+    scrollBox.addEventListener('scroll', updateScrollFades, { passive: true });
+    if (typeof ResizeObserver === 'function') new ResizeObserver(updateScrollFades).observe(scrollBox);
+  }
+
   function showEmpty(title, text) {
     $('empty').hidden = false;
-    $('empty-title').textContent = title;
+    const emptyTitle = $('empty-title');
+    emptyTitle.setAttribute('dir', 'auto');
+    emptyTitle.textContent = title;
     $('empty-text').textContent = text;
     $('empty-text').hidden = !text;
   }
@@ -286,14 +331,16 @@
 
     const count = $('count');
     count.hidden = isPrivate || all.length === 0;
-    count.textContent = all.length + (hasMore ? '+' : '') + (all.length === 1 ? ' visit' : ' visits');
+    count.textContent = hasMore
+      ? fmtNum(all.length) + '+ ' + (pluralRules.select(all.length) === 'one' ? 'visit' : 'visits')
+      : plural(all.length, 'visit', 'visits');
 
     $('clear-open').disabled = clearing || isPrivate || (!q && all.length === 0);
     if ($('clear-open').disabled && !clearing) closeConfirm(false);
 
     const counts = { all: all.length, today: 0, yesterday: 0, earlier: 0 };
     for (const e of all) counts[e.group] += 1;
-    for (const n of document.querySelectorAll('[data-n]')) n.textContent = String(counts[n.dataset.n]);
+    for (const n of document.querySelectorAll('[data-n]')) n.textContent = fmtNum(counts[n.dataset.n]);
     for (const b of document.querySelectorAll('[data-view]')) {
       b.setAttribute('aria-pressed', String(b.dataset.view === view));
     }
@@ -321,7 +368,7 @@
       const h = el('h2', '', inGroup[0].groupLabel || GROUP_LABEL[g]);
       h.id = 'group-' + g;
       section.setAttribute('aria-labelledby', h.id);
-      head.append(h, el('span', 'hi-group-n num', String(inGroup.length)));
+      head.append(h, el('span', 'hi-group-n num', fmtNum(inGroup.length)));
       const list = el('div', 'hi-rows');
       list.setAttribute('role', 'list');
       for (const e of inGroup) {
@@ -350,6 +397,7 @@
     } else if (shown.length === 0) {
       showEmpty(view === 'earlier' ? 'No earlier visits' : 'No visits ' + GROUP_LABEL[view].toLowerCase(), '');
     }
+    requestAnimationFrame(updateScrollFades);
   }
 
   for (const b of document.querySelectorAll('[data-view]')) {
@@ -419,6 +467,7 @@
   // ---- Clearing a time range ------------------------------------------------------------------------
   const bar = $('clear-bar');
   const opener = $('clear-open');
+  let confirmTimer = 0;
 
   function syncRanges() {
     for (const b of document.querySelectorAll('[data-range]')) {
@@ -428,22 +477,48 @@
 
   function openConfirm() {
     if (opener.disabled) return;
+    clearTimeout(confirmTimer);
+    confirmTimer = 0;
     range = 'hour';
     syncRanges();
+    const wasHidden = bar.hidden;
     bar.hidden = false;
+    if (wasHidden) {
+      bar.dataset.open = 'false';
+      bar.getBoundingClientRect();
+    }
+    bar.dataset.open = 'true';
     opener.setAttribute('aria-expanded', 'true');
     $('clear-cancel').focus();
   }
 
   function closeConfirm(refocus) {
-    if (bar.hidden) return false;
-    bar.hidden = true;
+    if (bar.dataset.open !== 'true' && bar.hidden) return false;
+    clearTimeout(confirmTimer);
+    confirmTimer = 0;
+    bar.dataset.open = 'false';
     opener.setAttribute('aria-expanded', 'false');
     if (refocus && !opener.disabled) opener.focus();
+    const finish = () => {
+      clearTimeout(confirmTimer);
+      confirmTimer = 0;
+      bar.removeEventListener('transitionend', onEnd);
+      if (bar.dataset.open !== 'true') bar.hidden = true;
+    };
+    const onEnd = (ev) => {
+      if (ev.target === bar && (ev.propertyName === 'grid-template-rows' || ev.propertyName === 'opacity')) finish();
+    };
+    if (prefersReducedMotion()) {
+      bar.addEventListener('transitionend', onEnd);
+      confirmTimer = setTimeout(finish, 160);
+    } else {
+      bar.addEventListener('transitionend', onEnd);
+      confirmTimer = setTimeout(finish, 240);
+    }
     return true;
   }
 
-  opener.addEventListener('click', () => (bar.hidden ? openConfirm() : closeConfirm(true)));
+  opener.addEventListener('click', () => (bar.dataset.open === 'true' ? closeConfirm(true) : openConfirm()));
   $('clear-cancel').addEventListener('click', () => closeConfirm(true));
   for (const b of document.querySelectorAll('[data-range]')) {
     b.addEventListener('click', () => {
@@ -495,7 +570,7 @@
   $('close').addEventListener('click', closeSelf);
 
   addEventListener('keydown', (e) => {
-    if (e.key !== 'Escape' || e.defaultPrevented) return;
+    if (e.key !== 'Escape' || e.isComposing || e.defaultPrevented) return;
     e.preventDefault();
     if (!clearing && closeConfirm(true)) return;
     if (e.target === filter && filter.value) {

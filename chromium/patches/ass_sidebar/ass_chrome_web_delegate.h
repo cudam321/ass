@@ -5,9 +5,11 @@
 #define CHROME_BROWSER_ASS_SIDEBAR_ASS_CHROME_WEB_DELEGATE_H_
 
 #include "base/memory/raw_ptr.h"
+#include "base/memory/scoped_refptr.h"
 #include "content/public/browser/web_contents_delegate.h"
 
 namespace content {
+class FileSelectListener;
 class RenderFrameHost;
 class WebContents;
 struct ContextMenuParams;
@@ -47,6 +49,9 @@ class AssChromeWebDelegate : public content::WebContentsDelegate {
                              const blink::WebGestureEvent& event) override;
   bool HandleKeyboardEvent(content::WebContents* source,
                            const input::NativeWebKeyboardEvent& event) override;
+  void RunFileChooser(content::RenderFrameHost* render_frame_host,
+                      scoped_refptr<content::FileSelectListener> listener,
+                      const blink::mojom::FileChooserParams& params) override;
 
  private:
   raw_ptr<views::FocusManager> focus_manager_ = nullptr;

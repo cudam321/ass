@@ -26,12 +26,15 @@ source_set("ass_sidebar") {
     "ass_sidebar_view.h",
     "ass_wheel_monitor_mac.h",
     "ass_wheel_monitor_mac.mm",
+    "ass_zoom_hud_widget.cc",
+    "ass_zoom_hud_widget.h",
   ]
 
   deps = [
     "//base",
     "//cc/paint",
     "//chrome/app:command_ids",
+    "//chrome/browser:file_select_helper",
     "//chrome/browser/ass_agent",
     "//chrome/browser/ass_webui",
     "//chrome/browser/favicon",

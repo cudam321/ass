@@ -9,6 +9,8 @@ action("generate_ass_webui_assets") {
   inputs = [
     "//ass/design/tokens.css",
     "//ass/webui/apply.js",
+    "//ass/webui/color-picker.css",
+    "//ass/webui/color-picker.js",
     "//ass/webui/dot-art.js",
     "//ass/webui/icons/arc.svg",
     "//ass/webui/icons/chrome.svg",
@@ -79,10 +81,18 @@ source_set("ass_webui") {
     "ass_menu_mac.mm",
     "ass_pages_handler.cc",
     "ass_pages_handler.h",
+    "ass_pq_throttle.cc",
+    "ass_pq_throttle.h",
+    "ass_pq_updater.cc",
+    "ass_pq_updater.h",
     "ass_shield_throttle.cc",
     "ass_shield_throttle.h",
+    "ass_spaces_menu_mac.h",
+    "ass_spaces_menu_mac.mm",
     "ass_spaces_store.cc",
     "ass_spaces_store.h",
+    "ass_sync_service.cc",
+    "ass_sync_service.h",
     "ass_theme_manager.cc",
     "ass_theme_manager.h",
     "ass_webui_common.cc",
@@ -93,6 +103,7 @@ source_set("ass_webui") {
 
   public_deps = [
     "//chrome/browser/ass_agent:ass_perf_rs",
+    "//chrome/browser/ass_agent:ass_sync_rs",
     "//services/network/public/cpp",
     "//third_party/blink/public/common:headers",
   ]
@@ -102,6 +113,7 @@ source_set("ass_webui") {
     "//base",
     "//base:i18n",
     "//chrome/app:command_ids",
+    "//chrome/browser:browser_process",
     "//chrome/browser/ass_agent",
     "//chrome/browser/bookmarks",
     "//chrome/browser/browsing_data:constants",
@@ -128,6 +140,8 @@ source_set("ass_webui") {
     "//components/keyed_service/core",
     "//components/pref_registry",
     "//components/prefs",
+    "//components/security_interstitials/content:security_interstitial_page",
+    "//components/security_interstitials/core",
     "//components/split_tabs",
     "//components/tabs:public",
     "//components/url_formatter",
@@ -140,10 +154,19 @@ source_set("ass_webui") {
     "//services/network/public/mojom",
     "//skia",
     "//sql",
+    "//third_party/boringssl",
     "//ui/base",
     "//ui/base/clipboard",
     "//ui/gfx",
     "//ui/gfx/codec",
     "//url",
+  ]
+}
+
+executable("ass_pq_sign") {
+  sources = [ "ass_pq_sign_main.cc" ]
+  deps = [
+    "//base",
+    "//third_party/boringssl",
   ]
 }

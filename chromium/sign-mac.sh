@@ -1,11 +1,19 @@
 #!/bin/sh
-# Inside-out macOS Hardened Runtime signing for Chromium 156 ass.app.
-# Uses ad-hoc signing (`-`) with Hardened Runtime (`--options runtime`) by default,
-# or a real Apple Developer ID identity when ASS_SIGN_IDENTITY is provided.
+# Inside-out macOS signing for Chromium 158 ass.app.
+# Requires a real Apple Developer ID identity (`ASS_SIGN_IDENTITY`) with
+# Hardened Runtime (`--options runtime`) + timestamp for release builds
+# (`--release` or `ASS_REQUIRE_DEVELOPER_ID=1`). Local dev builds fall back to
+# ad-hoc signing (`-`, without `--options runtime` since ad-hoc has no Team ID).
 set -eu
 
+REQUIRE_DEV_ID="${ASS_REQUIRE_DEVELOPER_ID:-0}"
+if [ "${1:-}" = "--release" ]; then
+    REQUIRE_DEV_ID=1
+    shift
+fi
+
 if [ "$#" -lt 1 ]; then
-    echo "usage: $0 <path/to/ass.app>" >&2
+    echo "usage: $0 [--release] <path/to/ass.app>" >&2
     exit 2
 fi
 
@@ -14,6 +22,11 @@ ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 APP_ENT="$ROOT/chromium/entitlements/app.plist"
 JIT_ENT="$ROOT/chromium/entitlements/helper-jit.plist"
 IDENTITY="${ASS_SIGN_IDENTITY:--}"
+
+if [ "$REQUIRE_DEV_ID" = "1" ] && [ "$IDENTITY" = "-" ]; then
+    echo "sign-mac: refusing ad-hoc signature for release build (set ASS_SIGN_IDENTITY)" >&2
+    exit 1
+fi
 
 if [ ! -d "$APP/Contents/Frameworks" ]; then
     echo "sign-mac: missing $APP/Contents/Frameworks" >&2
@@ -55,8 +68,8 @@ if [ -d "$FW_VER/Libraries" ]; then
         sign_item "$lib"
     done
 fi
-for bin in "$FW_VER/Helpers/chrome_crashpad_handler" "$FW_VER/Helpers/app_mode_loader"; do
-    [ -e "$bin" ] || continue
+for bin in "$FW_VER/Helpers"/*; do
+    [ -f "$bin" ] && [ -x "$bin" ] || continue
     sign_item "$bin"
 done
 

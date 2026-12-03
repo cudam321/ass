@@ -73,13 +73,18 @@ function updateScene() {
 }
 
 // ---- Steps ----------------------------------------------------------------------
+const stepsWrap = document.querySelector('.steps');
 const steps = $$('.step');
 
 function go(n, { focus = true } = {}) {
-  step = Math.min(LAST, Math.max(1, n));
+  const nextStep = Math.min(LAST, Math.max(1, n));
+  if (stepsWrap) stepsWrap.dataset.dir = nextStep < step ? 'back' : 'forward';
+  step = nextStep;
   steps.forEach((s, i) => {
-    const on = i + 1 === step;
+    const num = i + 1;
+    const on = num === step;
     s.dataset.active = String(on);
+    s.dataset.pos = num < step ? 'before' : num > step ? 'after' : 'active';
     s.inert = !on;
   });
   $$('.bar-seg').forEach((seg, i) => (seg.dataset.on = String(i < step)));
@@ -108,8 +113,9 @@ $('next').addEventListener('click', () => (step < LAST ? go(step + 1) : finish(a
 $('skip').addEventListener('click', () => finish(false));
 
 document.addEventListener('keydown', (e) => {
-  if (e.metaKey || e.ctrlKey || e.altKey || e.isComposing) return;
+  if (e.metaKey || e.ctrlKey || e.altKey || e.isComposing || e.defaultPrevented) return;
   if (e.target instanceof HTMLInputElement) return;
+  if (e.target instanceof Element && e.target.closest('[role="group"], [role="radiogroup"]')) return;
   if (e.key === 'ArrowRight' && step < LAST) {
     e.preventDefault();
     go(step + 1);

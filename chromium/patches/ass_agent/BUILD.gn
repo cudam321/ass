@@ -17,6 +17,7 @@ source_set("ass_agent") {
 
   public_deps = [
     ":ass_perf_rs",
+    ":ass_sync_rs",
   ]
 
   deps = [
@@ -56,11 +57,15 @@ rust_static_library("ass_agent_rs") {
 }
 
 rust_static_library("ass_sync_rs") {
+  allow_unsafe = true
   crate_root = "//ass/crates/ass-sync/src/lib.rs"
   sources = [
+    "//ass/crates/ass-sync/src/argon2.rs",
     "//ass/crates/ass-sync/src/client.rs",
     "//ass/crates/ass-sync/src/crypto.rs",
+    "//ass/crates/ass-sync/src/ffi.rs",
     "//ass/crates/ass-sync/src/lib.rs",
+    "//ass/crates/ass-sync/src/pairing.rs",
     "//ass/crates/ass-sync/src/server.rs",
     "//ass/crates/ass-sync/src/spaces.rs",
     "//ass/crates/ass-sync/src/state.rs",

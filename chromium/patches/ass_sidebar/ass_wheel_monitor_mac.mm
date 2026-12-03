@@ -23,10 +23,10 @@ namespace ass_sidebar {
 
 namespace {
 
-constexpr double kScrollGain = 0.85;
-constexpr double kLibSwipeRatio = 0.85;
-constexpr double kAxisLockDistancePx = 4.0;
-constexpr double kVerticalDominanceRatio = 1.1;
+constexpr double kDefaultSwipeSensitivity = 0.72;
+constexpr double kLibSwipeRatio = 0.92;
+constexpr double kAxisLockDistancePx = 5.5;
+constexpr double kVerticalDominanceRatio = 1.0;
 constexpr double kPauseVelocityDecayMs = 60.0;
 constexpr int kSidebarTopExcludePx = 76;
 constexpr int kSidebarBottomExcludePx = 40;
@@ -54,20 +54,24 @@ base::DictValue MakePhaseDict(const char* phase,
                               double dx,
                               double dy,
                               double raw_x,
+                              double raw_y,
                               double vel_x,
                               double x,
                               double y,
-                              double ts_ms) {
+                              double ts_ms,
+                              bool right_side) {
   base::DictValue d;
   d.Set("phase", phase);
   d.Set("momentumPhase", "none");
   d.Set("dx", dx);
   d.Set("dy", dy);
   d.Set("rawX", raw_x);
+  d.Set("rawY", raw_y);
   d.Set("velX", vel_x);
   d.Set("x", x);
   d.Set("y", y);
   d.Set("ts", ts_ms);
+  d.Set("sidebarSide", right_side ? "right" : "left");
   d.Set("precise", true);
   return d;
 }
@@ -117,19 +121,22 @@ struct AssWheelMonitorMac::Impl {
   }
 
   void CancelActiveIfAny(AssSidebarView* sidebar, AssLibraryView* library) {
+    const bool right_side = sidebar && sidebar->IsRightSide();
     if (library_swipe_active && library) {
       library->HandleSwipe("cancel", lib_mode == LibrarySwipeMode::kClose ? 1.0 : 0.0, 0.0);
       NotifySidebarLibProgress(sidebar, 0.0);
     } else if (sidebar_started && sidebar && sidebar->GetWebContents()) {
       ass_webui::NotifyWheelPhase(
           sidebar->GetWebContents(),
-          MakePhaseDict("cancelled", 0.0, 0.0, raw_x, 0.0, start_local_pt.x(),
-                        start_local_pt.y(), last_ts_ms));
+          MakePhaseDict("cancelled", 0.0, 0.0, raw_x, raw_y, 0.0,
+                        start_local_pt.x(), start_local_pt.y(), last_ts_ms,
+                        right_side));
     } else if (library_forwarded_to_js && library && library->GetWebContents()) {
       ass_webui::NotifyWheelPhase(
           library->GetWebContents(),
-          MakePhaseDict("cancelled", 0.0, 0.0, raw_x, 0.0, start_local_pt.x(),
-                        start_local_pt.y(), last_ts_ms));
+          MakePhaseDict("cancelled", 0.0, 0.0, raw_x, raw_y, 0.0,
+                        start_local_pt.x(), start_local_pt.y(), last_ts_ms,
+                        right_side));
     }
     ResetGesture();
   }
@@ -242,6 +249,23 @@ struct AssWheelMonitorMac::Impl {
       raw_y = 0.0;
       vel_x = 0.0;
       last_ts_ms = now_ms;
+      // Prime WebUI's native gesture timestamp at `0ms` before `<4px` motion
+      // so Blink DOM `wheel` events never trigger the discrete-wheel fallback.
+      const bool right_side = sidebar->IsRightSide();
+      if (owner == GestureOwner::kSidebar && sidebar->GetWebContents()) {
+        ass_webui::NotifyWheelPhase(
+            sidebar->GetWebContents(),
+            MakePhaseDict("may_begin", 0.0, 0.0, 0.0, 0.0, 0.0,
+                          start_local_pt.x(), start_local_pt.y(), now_ms,
+                          right_side));
+      } else if (owner == GestureOwner::kLibrary && library &&
+                 library->GetWebContents()) {
+        ass_webui::NotifyWheelPhase(
+            library->GetWebContents(),
+            MakePhaseDict("may_begin", 0.0, 0.0, 0.0, 0.0, 0.0,
+                          start_local_pt.x(), start_local_pt.y(), now_ms,
+                          right_side));
+      }
       // Fall through to accumulate initial delta if Began already moved.
     }
 
@@ -298,8 +322,9 @@ struct AssWheelMonitorMac::Impl {
           if (sidebar_started && sidebar->GetWebContents()) {
             ass_webui::NotifyWheelPhase(
                 sidebar->GetWebContents(),
-                MakePhaseDict("cancelled", 0.0, 0.0, 0.0, 0.0,
-                              start_local_pt.x(), start_local_pt.y(), now_ms));
+                MakePhaseDict("cancelled", 0.0, 0.0, 0.0, 0.0, 0.0,
+                              start_local_pt.x(), start_local_pt.y(), now_ms,
+                              right_side));
             sidebar_started = false;
           }
           if (!library_swipe_active) {
@@ -307,8 +332,21 @@ struct AssWheelMonitorMac::Impl {
             lib_mode = LibrarySwipeMode::kOpen;
             library->HandleSwipe("start", 0.0, 0.0);
           }
-          const double lib_p =
-              (toward_lib_x * kScrollGain) / (strip_w * kLibSwipeRatio);
+          const double sens =
+              sidebar ? sidebar->SwipeSensitivity() : kDefaultSwipeSensitivity;
+          const bool full_width = library->IsFullWidthMode();
+          const double win_w =
+              sidebar->parent()
+                  ? static_cast<double>(sidebar->parent()->width())
+                  : 1200.0;
+          const double open_span =
+              full_width ? std::clamp(win_w * 0.72, 620.0, 960.0)
+                         : (strip_w * kLibSwipeRatio);
+          const double gain =
+              full_width ? std::clamp(sens * (1.0 / kDefaultSwipeSensitivity),
+                                      0.55, 1.65)
+                         : sens;
+          const double lib_p = (toward_lib_x * gain) / open_span;
           library->HandleSwipe("progress", lib_p, 0.0);
           NotifySidebarLibProgress(sidebar, lib_p);
           return nil;
@@ -319,14 +357,14 @@ struct AssWheelMonitorMac::Impl {
           if (!sidebar_started) {
             sidebar_started = true;
             ass_webui::NotifyWheelPhase(
-                wc, MakePhaseDict("began", raw_x, 0.0, raw_x, vel_x,
+                wc, MakePhaseDict("began", raw_x, raw_y, raw_x, raw_y, vel_x,
                                   start_local_pt.x(), start_local_pt.y(),
-                                  now_ms));
+                                  now_ms, right_side));
           } else {
             ass_webui::NotifyWheelPhase(
-                wc, MakePhaseDict("changed", dx, 0.0, raw_x, vel_x,
+                wc, MakePhaseDict("changed", dx, dy, raw_x, raw_y, vel_x,
                                   start_local_pt.x(), start_local_pt.y(),
-                                  now_ms));
+                                  now_ms, right_side));
           }
         }
         return nil;
@@ -338,7 +376,7 @@ struct AssWheelMonitorMac::Impl {
 
         // In Full-width Spaces board outside the 84px rail, delegate to
         // library.js so horizontal board scrolling takes priority unless at
-        // the right scroll boundary.
+        // the scroll boundary.
         const bool defer_to_board =
             library->IsFullWidthMode() &&
             start_local_pt.x() >= kLibraryRailWidthPx;
@@ -348,18 +386,19 @@ struct AssWheelMonitorMac::Impl {
             if (!library_forwarded_to_js) {
               library_forwarded_to_js = true;
               ass_webui::NotifyWheelPhase(
-                  wc, MakePhaseDict("began", raw_x, 0.0, raw_x, vel_x,
+                  wc, MakePhaseDict("began", raw_x, raw_y, raw_x, raw_y, vel_x,
                                     start_local_pt.x(), start_local_pt.y(),
-                                    now_ms));
+                                    now_ms, right_side));
             } else {
               ass_webui::NotifyWheelPhase(
-                  wc, MakePhaseDict("changed", dx, 0.0, raw_x, vel_x,
+                  wc, MakePhaseDict("changed", dx, dy, raw_x, raw_y, vel_x,
                                     start_local_pt.x(), start_local_pt.y(),
-                                    now_ms));
+                                    now_ms, right_side));
             }
           }
-          // Let board scroll natively while library.js checks scroll boundary.
-          return event;
+          // Once library.js transitions this gesture into a close-swipe, eat
+          // subsequent events so native momentum cannot bleed back into `.lib-board`.
+          return library->IsSwiping() ? nil : event;
         }
 
         // Drawer mode or left rail: drive Library swipe-out directly in C++.
@@ -372,11 +411,25 @@ struct AssWheelMonitorMac::Impl {
           lib_mode = LibrarySwipeMode::kClose;
           library->HandleSwipe("start", 1.0, 0.0);
         }
-        const double span_w = std::max(
-            240.0,
-            std::min(static_cast<double>(library->width()), 460.0) *
-                kLibSwipeRatio);
-        const double progress = 1.0 - (close_delta * kScrollGain) / span_w;
+        const double sens =
+            sidebar ? sidebar->SwipeSensitivity() : kDefaultSwipeSensitivity;
+        const bool full_width = library->IsFullWidthMode();
+        const double win_w =
+            sidebar->parent()
+                ? static_cast<double>(sidebar->parent()->width())
+                : 1200.0;
+        const double span_w =
+            full_width
+                ? std::clamp(win_w * 0.72, 620.0, 960.0)
+                : std::max(240.0,
+                           std::min(static_cast<double>(library->width()),
+                                    460.0) *
+                               kLibSwipeRatio);
+        const double gain =
+            full_width ? std::clamp(sens * (1.0 / kDefaultSwipeSensitivity),
+                                    0.55, 1.65)
+                       : sens;
+        const double progress = 1.0 - (close_delta * gain) / span_w;
         library->HandleSwipe("progress", progress, 0.0);
         return nil;
       }
@@ -393,41 +446,70 @@ struct AssWheelMonitorMac::Impl {
       const bool was_horizontal = (axis == GestureAxis::kHorizontal);
       const bool right_side = sidebar->IsRightSide();
 
+      const bool defer_passthrough =
+          library_forwarded_to_js && !library_swipe_active &&
+          !(library && library->IsSwiping());
       if (library_swipe_active && library) {
+        const double sens =
+            sidebar ? sidebar->SwipeSensitivity() : kDefaultSwipeSensitivity;
+        const bool full_width = library->IsFullWidthMode();
+        const double win_w =
+            sidebar->parent()
+                ? static_cast<double>(sidebar->parent()->width())
+                : 1200.0;
+        const double gain =
+            full_width ? std::clamp(sens * (1.0 / kDefaultSwipeSensitivity),
+                                    0.55, 1.65)
+                       : sens;
         if (lib_mode == LibrarySwipeMode::kOpen) {
           const double strip_w =
               std::max(180.0, static_cast<double>(sidebar->width()));
+          const double open_span =
+              full_width ? std::clamp(win_w * 0.72, 620.0, 960.0)
+                         : (strip_w * kLibSwipeRatio);
           const double toward_lib_x = right_side ? raw_x : -raw_x;
           const double toward_lib_vel = right_side ? final_vel : -final_vel;
           library->HandleSwipe(
               cancelled ? "cancel" : "end",
-              (toward_lib_x * kScrollGain) / (strip_w * kLibSwipeRatio),
-              (toward_lib_vel * kScrollGain) / (strip_w * kLibSwipeRatio));
+              (toward_lib_x * gain) / open_span,
+              (toward_lib_vel * gain) / open_span);
           NotifySidebarLibProgress(sidebar, 0.0);
         } else if (lib_mode == LibrarySwipeMode::kClose) {
-          const double span_w = std::max(
-              240.0,
-              std::min(static_cast<double>(library->width()), 460.0) *
-                  kLibSwipeRatio);
+          const double span_w =
+              full_width
+                  ? std::clamp(win_w * 0.72, 620.0, 960.0)
+                  : std::max(240.0,
+                             std::min(static_cast<double>(library->width()),
+                                      460.0) *
+                                 kLibSwipeRatio);
           const double close_delta = right_side ? -raw_x : raw_x;
           const double close_vel = right_side ? final_vel : -final_vel;
           library->HandleSwipe(cancelled ? "cancel" : "end",
-                               1.0 - (close_delta * kScrollGain) / span_w,
-                               (close_vel * kScrollGain) / span_w);
+                               1.0 - (close_delta * gain) / span_w,
+                               (close_vel * gain) / span_w);
         }
       } else if (sidebar_started && sidebar->GetWebContents()) {
         ass_webui::NotifyWheelPhase(
             sidebar->GetWebContents(),
             MakePhaseDict(cancelled ? "cancelled" : "ended", 0.0, 0.0, raw_x,
-                          final_vel, start_local_pt.x(), start_local_pt.y(),
-                          now_ms));
+                          raw_y, final_vel, start_local_pt.x(),
+                          start_local_pt.y(), now_ms, right_side));
       } else if (library_forwarded_to_js && library &&
                  library->GetWebContents()) {
         ass_webui::NotifyWheelPhase(
             library->GetWebContents(),
             MakePhaseDict(cancelled ? "cancelled" : "ended", 0.0, 0.0, raw_x,
-                          final_vel, start_local_pt.x(), start_local_pt.y(),
-                          now_ms));
+                          raw_y, final_vel, start_local_pt.x(),
+                          start_local_pt.y(), now_ms, right_side));
+      }
+
+      // CRITICAL: When `.lib-board` scrolled natively (defer_passthrough),
+      // NEVER swallow NSEventPhaseEnded or momentum — otherwise Blink's scroll
+      // gesture state gets wedged and native trackpad inertia breaks.
+      if (defer_passthrough) {
+        consume_momentum = false;
+        ResetGesture();
+        return event;
       }
 
       consume_momentum = was_horizontal;

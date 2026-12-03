@@ -25,6 +25,7 @@
 #include "content/public/browser/web_contents.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/events/keycodes/keyboard_codes.h"
+#include "ui/gfx/animation/animation.h"
 #include "ui/gfx/geometry/insets.h"
 #include "ui/native_theme/native_theme.h"
 #include "ui/views/accessibility/view_accessibility.h"
@@ -41,12 +42,17 @@ namespace ass_sidebar {
 namespace {
 
 // Library spring & swipe commit parameters.
-constexpr float kSpringStiffness = 720.0f;
-constexpr float kSpringDamping = 47.0f;
-constexpr float kSpringMass = 1.2f;
-constexpr float kSwipeSuccessThreshold = 0.20f;
-constexpr float kSwipeVelocityContribution = 0.50f;
-constexpr float kRubberBandDimension = 0.2f;
+// Drawer mode stays crisp; Full-width Spaces uses a weighted, silky critically-
+// damped spring (~280ms glide) so the full-window transition feels calm and composed.
+constexpr float kSpringStiffness = 580.0f;
+constexpr float kSpringDamping = 50.6f;
+constexpr float kSpringMass = 1.1f;
+constexpr float kFullSpringStiffness = 320.0f;
+constexpr float kFullSpringDamping = 36.0f;
+constexpr float kFullSpringMass = 1.0f;
+constexpr float kSwipeSuccessThreshold = 0.28f;
+constexpr float kSwipeVelocityContribution = 0.34f;
+constexpr float kRubberBandDimension = 0.16f;
 constexpr float kRubberBandConstant = 0.08f;
 
 }  // namespace
@@ -63,10 +69,15 @@ AssLibraryView::AssLibraryView(BrowserWindowInterface* browser)
 
 AssLibraryView::~AssLibraryView() {
   spring_timer_.Stop();
+  close_weak_factory_.InvalidateWeakPtrs();
   Observe(nullptr);
   if (web_view_) {
     views::WebView* old_wv = web_view_;
     web_view_ = nullptr;
+    if (content::WebContents* wc = old_wv->GetWebContents()) {
+      wc->SetDelegate(nullptr);
+    }
+    old_wv->SetWebContents(nullptr);
     RemoveChildViewT(old_wv);
   }
 }
@@ -179,6 +190,7 @@ void AssLibraryView::Open(const std::string& query) {
   if (!browser_ || !profile) {
     return;
   }
+  close_weak_factory_.InvalidateWeakPtrs();
   closing_ = false;
   is_swiping_ = false;
   AssModalWidget::CloseForBrowser(browser_);
@@ -192,7 +204,7 @@ void AssLibraryView::Open(const std::string& query) {
   }
   const float want_width = full_width_mode_ ? 1.0f : 0.0f;
   width_target_ = want_width;
-  if (!GetVisible() || open_progress_ < 0.02f) {
+  if (!GetVisible() || open_progress_ <= 0.001f) {
     width_mix_ = want_width;
     width_velocity_ = 0.0f;
   }
@@ -206,8 +218,8 @@ void AssLibraryView::Open(const std::string& query) {
 
   is_open_ = true;
   SetVisible(true);
-  if (open_progress_ < 0.02f) {
-    open_progress_ = 0.02f;
+  if (open_progress_ < 0.001f) {
+    open_progress_ = 0.001f;
   }
   ApplyProgressVisuals();
   AnimateTo(1.0f);
@@ -222,8 +234,10 @@ void AssLibraryView::Open(const std::string& query) {
 
 void AssLibraryView::Close() {
   if (!GetVisible() && open_progress_ <= 0.001f) {
+    closing_ = false;
     return;
   }
+  close_weak_factory_.InvalidateWeakPtrs();
   closing_ = false;
   is_swiping_ = false;
   is_open_ = false;
@@ -232,6 +246,7 @@ void AssLibraryView::Close() {
 
 void AssLibraryView::CloseImmediate() {
   spring_timer_.Stop();
+  close_weak_factory_.InvalidateWeakPtrs();
   is_swiping_ = false;
   is_open_ = false;
   closing_ = false;
@@ -257,7 +272,7 @@ void AssLibraryView::PostClose() {
   closing_ = true;
   base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
       FROM_HERE,
-      base::BindOnce(&AssLibraryView::Close, weak_factory_.GetWeakPtr()));
+      base::BindOnce(&AssLibraryView::Close, close_weak_factory_.GetWeakPtr()));
 }
 
 void AssLibraryView::SetLayoutMode(const std::string& mode) {
@@ -267,12 +282,17 @@ void AssLibraryView::SetLayoutMode(const std::string& mode) {
   }
   full_width_mode_ = want_full;
   width_target_ = want_full ? 1.0f : 0.0f;
-  ApplyBorderForMode();
-  if (!GetVisible() || open_progress_ <= 0.001f) {
+  if (!GetVisible() || open_progress_ <= 0.001f ||
+      !gfx::Animation::ShouldRenderRichAnimation()) {
     width_mix_ = width_target_;
     width_velocity_ = 0.0f;
+    ApplyBorderForMode();
+    if (GetVisible() && open_progress_ > 0.001f) {
+      ApplyProgressVisuals();
+    }
     return;
   }
+  ApplyBorderForMode();
   StartSpringLoop();
   ApplyProgressVisuals();
 }
@@ -282,8 +302,10 @@ void AssLibraryView::HandleSwipe(const std::string& action,
                                  double velocity) {
   if (action == "start") {
     spring_timer_.Stop();
+    close_weak_factory_.InvalidateWeakPtrs();
     closing_ = false;
     swipe_started_open_ = is_open_ && GetVisible() && open_progress_ > 0.5f;
+    swipe_start_progress_ = std::clamp(open_progress_, 0.0f, 1.0f);
     is_swiping_ = true;
     AssModalWidget::CloseForBrowser(browser_);
     AssPopoverWidget::CloseForBrowser(browser_);
@@ -301,10 +323,10 @@ void AssLibraryView::HandleSwipe(const std::string& action,
     SetVisible(true);
     if (!swipe_started_open_) {
       width_target_ = full_width_mode_ ? 1.0f : 0.0f;
-      if (open_progress_ < 0.02f) {
+      if (open_progress_ < 0.001f) {
         width_mix_ = width_target_;
         width_velocity_ = 0.0f;
-        open_progress_ = 0.02f;
+        open_progress_ = 0.001f;
       }
     }
     ApplyProgressVisuals();
@@ -331,22 +353,24 @@ void AssLibraryView::HandleSwipe(const std::string& action,
       return;
     }
     is_swiping_ = false;
-    const float vel = std::clamp(static_cast<float>(velocity), -8.0f, 8.0f);
+    const float max_vel = full_width_mode_ ? 3.2f : 6.5f;
+    const float vel = std::clamp(static_cast<float>(velocity), -max_vel, max_vel);
+    const float snap_threshold =
+        full_width_mode_ ? 0.40f : kSwipeSuccessThreshold;
     float target = swipe_started_open_ ? 1.0f : 0.0f;
     if (!swipe_started_open_) {
       // Opening from Space 0: velocity > 0 means moving further open.
-      if (open_progress_ + vel * kSwipeVelocityContribution >=
-          kSwipeSuccessThreshold) {
+      if (open_progress_ + vel * kSwipeVelocityContribution >= snap_threshold) {
         target = 1.0f;
       } else {
         target = 0.0f;
       }
     } else {
       // Closing from Library: velocity < 0 means moving further closed.
-      const float close_amount = 1.0f - open_progress_;
+      const float close_amount = swipe_start_progress_ - open_progress_;
       const float close_vel = -vel;
       if (close_amount + close_vel * kSwipeVelocityContribution >=
-          kSwipeSuccessThreshold) {
+          snap_threshold) {
         target = 0.0f;
       } else {
         target = 1.0f;
@@ -381,6 +405,15 @@ void AssLibraryView::StartSpringLoop() {
 void AssLibraryView::AnimateTo(float target, float initial_velocity) {
   spring_target_ = std::clamp(target, 0.0f, 1.0f);
   spring_velocity_ = initial_velocity;
+  if (!gfx::Animation::ShouldRenderRichAnimation()) {
+    open_progress_ = spring_target_;
+    spring_velocity_ = 0.0f;
+    width_mix_ = width_target_;
+    width_velocity_ = 0.0f;
+    ApplyBorderForMode();
+    FinishSettledState();
+    return;
+  }
   const bool open_done = std::abs(open_progress_ - spring_target_) < 0.002f &&
                          std::abs(spring_velocity_) < 0.05f;
   const bool width_done = std::abs(width_mix_ - width_target_) < 0.002f &&
@@ -403,26 +436,37 @@ void AssLibraryView::StepSpring() {
       0.032f);
   last_spring_tick_ = now;
 
-  // Semi-implicit Euler integration of Zen's critically-damped springs for
-  // both open/close slide and Drawer <-> Full-width push morphing.
+  // Semi-implicit Euler integration of critically-damped springs for both
+  // open/close slide (weighted for Full-width Spaces) and Drawer <-> Full morph.
+  const float open_k =
+      full_width_mode_ ? kFullSpringStiffness : kSpringStiffness;
+  const float open_d = full_width_mode_ ? kFullSpringDamping : kSpringDamping;
+  const float open_m = full_width_mode_ ? kFullSpringMass : kSpringMass;
   const float open_disp = open_progress_ - spring_target_;
   const float open_accel =
-      (-kSpringStiffness * open_disp - kSpringDamping * spring_velocity_) /
-      kSpringMass;
+      (-open_k * open_disp - open_d * spring_velocity_) / open_m;
   spring_velocity_ += open_accel * dt;
   open_progress_ += spring_velocity_ * dt;
 
   const float width_disp = width_mix_ - width_target_;
   const float width_accel =
-      (-kSpringStiffness * width_disp - kSpringDamping * width_velocity_) /
-      kSpringMass;
+      (-kFullSpringStiffness * width_disp -
+       kFullSpringDamping * width_velocity_) /
+      kFullSpringMass;
   width_velocity_ += width_accel * dt;
   width_mix_ += width_velocity_ * dt;
 
-  const bool open_done = std::abs(open_progress_ - spring_target_) < 0.002f &&
-                         std::abs(spring_velocity_) < 0.03f;
+  bool open_done = std::abs(open_progress_ - spring_target_) < 0.002f &&
+                   std::abs(spring_velocity_) < 0.03f;
   const bool width_done = std::abs(width_mix_ - width_target_) < 0.002f &&
                           std::abs(width_velocity_) < 0.03f;
+  if (spring_target_ <= 0.0f && open_progress_ <= 0.001f) {
+    open_progress_ = 0.0f;
+    spring_velocity_ = 0.0f;
+    open_done = true;
+    width_mix_ = width_target_;
+    width_velocity_ = 0.0f;
+  }
   if (open_done) {
     open_progress_ = spring_target_;
     spring_velocity_ = 0.0f;
@@ -432,10 +476,15 @@ void AssLibraryView::StepSpring() {
     width_velocity_ = 0.0f;
   }
 
-  if (open_done && width_done) {
+  if (open_done && (width_done || spring_target_ <= 0.0f)) {
     spring_timer_.Stop();
+    ApplyBorderForMode();
     FinishSettledState();
     return;
+  }
+  const bool want_border = !(full_width_mode_ && width_mix_ >= 0.999f);
+  if ((GetBorder() != nullptr) != want_border) {
+    ApplyBorderForMode();
   }
   ApplyProgressVisuals();
 }
@@ -532,7 +581,7 @@ void AssLibraryView::OnBoundsChanged(const gfx::Rect& previous_bounds) {
 }
 
 void AssLibraryView::ApplyBorderForMode() {
-  if (full_width_mode_) {
+  if (full_width_mode_ && width_mix_ >= 0.999f) {
     SetBorder(nullptr);
     return;
   }

@@ -51,7 +51,7 @@
             <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 5h10M3 11h10"></path><circle class="knob" cx="6" cy="5" r="1.7"></circle><circle class="knob" cx="10" cy="11" r="1.7"></circle></svg>
           </button>
           <label class="addr-field">
-            <canvas class="ass-mark" data-mark aria-hidden="true"></canvas>
+            <svg class="ass-mark" data-mark viewBox="0 0 22 20" aria-hidden="true"><path d="M21.00,11.69L20.96,10.11L20.85,8.94L20.65,7.91L20.39,6.98L20.04,6.12L19.63,5.34L19.14,4.63L18.58,3.99L17.95,3.42L17.25,2.92L16.48,2.50L15.64,2.15L14.72,1.88L13.71,1.68L12.56,1.56L11.00,1.53L9.44,1.56L8.29,1.68L7.28,1.88L6.36,2.15L5.52,2.50L4.75,2.92L4.05,3.42L3.42,3.99L2.86,4.63L2.37,5.34L1.96,6.12L1.61,6.98L1.35,7.91L1.15,8.94L1.04,10.11L1.00,11.69L1.02,12.55L1.06,13.21L1.14,13.81L1.24,14.36L1.38,14.88L1.54,15.36L1.73,15.81L1.95,16.23L2.20,16.62L2.47,16.97L2.77,17.28L3.10,17.56L3.45,17.80L3.83,18.01L4.23,18.18L4.66,18.31L5.13,18.41L5.65,18.46L6.36,18.47L6.97,18.45L7.48,18.39L7.94,18.29L8.36,18.14L8.76,17.97L9.13,17.75L9.48,17.50L9.80,17.21L10.09,16.89L10.36,16.53L10.60,16.14L10.81,15.71L11.00,15.25L11.19,15.71L11.40,16.14L11.64,16.53L11.91,16.89L12.20,17.21L12.52,17.50L12.87,17.75L13.24,17.97L13.64,18.14L14.06,18.29L14.52,18.39L15.03,18.45L15.64,18.47L16.35,18.46L16.87,18.41L17.34,18.31L17.77,18.18L18.17,18.01L18.55,17.80L18.90,17.56L19.23,17.28L19.53,16.97L19.80,16.62L20.05,16.23L20.27,15.81L20.46,15.36L20.62,14.88L20.76,14.36L20.86,13.81L20.94,13.21L20.98,12.55Z"></path></svg>
             <input class="addr-input" data-addr-input type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Search or enter address" aria-label="Address and search bar">
           </label>
           <div class="addr-actions">
@@ -72,15 +72,16 @@
         </div>
       </div>
 
-      <!-- Shown only while an unpinned tab is dragged -->
-      <div class="pin-drop" aria-hidden="true">
-        <svg viewBox="0 0 16 16"><path d="M9.6 2.6 13.4 6.4M10.9 3.9 8.2 6.6 5.4 6.9 9.1 10.6l.3-2.8 2.7-2.7M7.2 8.8 3 13"></path></svg>
-        <span>Drop to pin</span>
-      </div>
-
       <div class="pinned-grid" role="tablist" aria-label="Pinned tabs" hidden></div>
 
-      <div class="spaces-carousel" aria-label="Spaces"><div class="spaces-track"></div></div>
+      <div class="spaces-carousel" aria-label="Spaces">
+        <!-- Shown only while an unpinned tab is dragged; overlays the space header without shifting tabs -->
+        <div class="pin-drop" aria-hidden="true">
+          <svg viewBox="0 0 16 16"><path d="M9.6 2.6 13.4 6.4M10.9 3.9 8.2 6.6 5.4 6.9 9.1 10.6l.3-2.8 2.7-2.7M7.2 8.8 3 13"></path></svg>
+          <span>Drop to pin</span>
+        </div>
+        <div class="spaces-track"></div>
+      </div>
 
       <footer class="side-footer">
         <div class="media-dock" aria-label="Playing audio" hidden>
@@ -175,7 +176,7 @@
         <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 5h10M3 11h10"></path><circle class="knob" cx="6" cy="5" r="1.7"></circle><circle class="knob" cx="10" cy="11" r="1.7"></circle></svg>
       </button>
       <label class="addr-field">
-        <canvas class="ass-mark" data-mark aria-hidden="true"></canvas>
+        <svg class="ass-mark" data-mark viewBox="0 0 22 20" aria-hidden="true"><path d="M21.00,11.69L20.96,10.11L20.85,8.94L20.65,7.91L20.39,6.98L20.04,6.12L19.63,5.34L19.14,4.63L18.58,3.99L17.95,3.42L17.25,2.92L16.48,2.50L15.64,2.15L14.72,1.88L13.71,1.68L12.56,1.56L11.00,1.53L9.44,1.56L8.29,1.68L7.28,1.88L6.36,2.15L5.52,2.50L4.75,2.92L4.05,3.42L3.42,3.99L2.86,4.63L2.37,5.34L1.96,6.12L1.61,6.98L1.35,7.91L1.15,8.94L1.04,10.11L1.00,11.69L1.02,12.55L1.06,13.21L1.14,13.81L1.24,14.36L1.38,14.88L1.54,15.36L1.73,15.81L1.95,16.23L2.20,16.62L2.47,16.97L2.77,17.28L3.10,17.56L3.45,17.80L3.83,18.01L4.23,18.18L4.66,18.31L5.13,18.41L5.65,18.46L6.36,18.47L6.97,18.45L7.48,18.39L7.94,18.29L8.36,18.14L8.76,17.97L9.13,17.75L9.48,17.50L9.80,17.21L10.09,16.89L10.36,16.53L10.60,16.14L10.81,15.71L11.00,15.25L11.19,15.71L11.40,16.14L11.64,16.53L11.91,16.89L12.20,17.21L12.52,17.50L12.87,17.75L13.24,17.97L13.64,18.14L14.06,18.29L14.52,18.39L15.03,18.45L15.64,18.47L16.35,18.46L16.87,18.41L17.34,18.31L17.77,18.18L18.17,18.01L18.55,17.80L18.90,17.56L19.23,17.28L19.53,16.97L19.80,16.62L20.05,16.23L20.27,15.81L20.46,15.36L20.62,14.88L20.76,14.36L20.86,13.81L20.94,13.21L20.98,12.55Z"></path></svg>
         <input class="addr-input" data-addr-input type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Search or enter address" aria-label="Address and search bar">
       </label>
       <div class="addr-actions">
@@ -217,7 +218,12 @@
         <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.5v9M3.5 8h9"></path></svg>
       </button>
       <div class="top-right">
-        <div class="space-dots" role="tablist" aria-label="Spaces"></div>
+        <div class="top-spaces-wrap">
+          <div class="space-dots" role="tablist" aria-label="Spaces"></div>
+          <button class="top-space-add-btn" data-space-new type="button" aria-haspopup="dialog" aria-expanded="false" aria-label="New Space" title="New Space">
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.5v9M3.5 8h9"></path></svg>
+          </button>
+        </div>
         <span class="private-pill" aria-label="Private window">
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 8.5c2-3 10-3 12 0M5 11.5a2 2 0 1 0 0-4 2 2 0 0 0 0 4Zm6 0a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z"></path></svg>
           Private
@@ -249,7 +255,7 @@
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 5h10M3 11h10"></path><circle class="knob" cx="6" cy="5" r="1.7"></circle><circle class="knob" cx="10" cy="11" r="1.7"></circle></svg>
         </button>
         <label class="addr-field">
-          <canvas class="ass-mark" data-mark aria-hidden="true"></canvas>
+          <svg class="ass-mark" data-mark viewBox="0 0 22 20" aria-hidden="true"><path d="M21.00,11.69L20.96,10.11L20.85,8.94L20.65,7.91L20.39,6.98L20.04,6.12L19.63,5.34L19.14,4.63L18.58,3.99L17.95,3.42L17.25,2.92L16.48,2.50L15.64,2.15L14.72,1.88L13.71,1.68L12.56,1.56L11.00,1.53L9.44,1.56L8.29,1.68L7.28,1.88L6.36,2.15L5.52,2.50L4.75,2.92L4.05,3.42L3.42,3.99L2.86,4.63L2.37,5.34L1.96,6.12L1.61,6.98L1.35,7.91L1.15,8.94L1.04,10.11L1.00,11.69L1.02,12.55L1.06,13.21L1.14,13.81L1.24,14.36L1.38,14.88L1.54,15.36L1.73,15.81L1.95,16.23L2.20,16.62L2.47,16.97L2.77,17.28L3.10,17.56L3.45,17.80L3.83,18.01L4.23,18.18L4.66,18.31L5.13,18.41L5.65,18.46L6.36,18.47L6.97,18.45L7.48,18.39L7.94,18.29L8.36,18.14L8.76,17.97L9.13,17.75L9.48,17.50L9.80,17.21L10.09,16.89L10.36,16.53L10.60,16.14L10.81,15.71L11.00,15.25L11.19,15.71L11.40,16.14L11.64,16.53L11.91,16.89L12.20,17.21L12.52,17.50L12.87,17.75L13.24,17.97L13.64,18.14L14.06,18.29L14.52,18.39L15.03,18.45L15.64,18.47L16.35,18.46L16.87,18.41L17.34,18.31L17.77,18.18L18.17,18.01L18.55,17.80L18.90,17.56L19.23,17.28L19.53,16.97L19.80,16.62L20.05,16.23L20.27,15.81L20.46,15.36L20.62,14.88L20.76,14.36L20.86,13.81L20.94,13.21L20.98,12.55Z"></path></svg>
           <input class="addr-input" data-addr-input type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Search or enter address" aria-label="Address and search bar">
         </label>
         <div class="addr-actions">
@@ -262,8 +268,9 @@
         </div>
       </div>
       <div class="top-tools">
+        <div class="top-ext-items" aria-label="Pinned extensions" hidden></div>
         <button class="icon-btn" data-open-extensions type="button" aria-label="Extensions" title="Extensions">
-          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.5v9M3.5 8h9"></path></svg>
+          <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="2.5" width="4.4" height="4.4" rx="1"></rect><rect x="9.1" y="2.5" width="4.4" height="4.4" rx="1"></rect><rect x="2.5" y="9.1" width="4.4" height="4.4" rx="1"></rect><path d="M11.3 9.1v4.4M9.1 11.3h4.4"></path></svg>
         </button>
         <span class="ram-readout num" data-ram-readout hidden></span>
         <button class="icon-btn" data-open-library type="button" aria-label="Library" title="Library">

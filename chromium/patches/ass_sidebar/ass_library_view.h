@@ -73,6 +73,7 @@ class AssLibraryView : public views::View,
   void HandleSwipe(const std::string& action, double progress, double velocity);
 
   bool IsOpen() const { return is_open_; }
+  bool IsSwiping() const { return is_swiping_; }
   bool IsFullWidthMode() const { return full_width_mode_; }
   float open_progress() const { return open_progress_; }
   content::WebContents* GetWebContents() const;
@@ -124,6 +125,7 @@ class AssLibraryView : public views::View,
   bool closing_ = false;
 
   float open_progress_ = 0.0f;
+  float swipe_start_progress_ = 0.0f;
   float spring_target_ = 0.0f;
   float spring_velocity_ = 0.0f;
   // Smoothly springs between 0.0 (384px Drawer) and 1.0 (Full-width Spaces)
@@ -134,6 +136,7 @@ class AssLibraryView : public views::View,
   base::TimeTicks last_spring_tick_;
   base::RepeatingTimer spring_timer_;
 
+  base::WeakPtrFactory<AssLibraryView> close_weak_factory_{this};
   base::WeakPtrFactory<AssLibraryView> weak_factory_{this};
 };
 

@@ -8,6 +8,10 @@
 // - Cushion-lit dot shading with resting front light, pointer tracking,
 //   loading spinner, dual counter-rotating agent lights, reduced-motion guard,
 //   idle rAF throttling (~20 fps), and automatic hidden-tab pause.
+// - A caller may pass `rest` (seconds): motion then eases to a stop that long
+//   after the last pointer movement, and no frame is drawn until the next one.
+// - Any picture becomes a dot grid through `convertImageToDotGrid`; the same
+//   code runs in scripts/dot-art-gen.mjs.
 
 export const TAU = Math.PI * 2;
 export const HEIGHT = 2 / 1.18;
@@ -157,8 +161,8 @@ export function layout(pattern, n) {
   return layoutCache[key];
 }
 
-export function fitCanvas(canvas) {
-  const dpr = Math.min(window.devicePixelRatio || 1, 3);
+export function fitCanvas(canvas, maxDpr = 3) {
+  const dpr = Math.min(window.devicePixelRatio || 1, maxDpr);
   const w = canvas.clientWidth;
   const h = canvas.clientHeight;
   const W = Math.round(w * dpr);
@@ -171,6 +175,212 @@ export function fitCanvas(canvas) {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, w, h);
   return [ctx, w, h];
+}
+
+// Cached 2D canvas surface updated via ResizeObserver + window resize so rAF
+// never forces layout reads or allocates [ctx, w, h] tuples per frame.
+function createSurface(canvas, maxDpr = 3, onResize) {
+  let capDpr = maxDpr;
+  let ctx = null;
+  let w = 0;
+  let h = 0;
+  let dpr = 1;
+  let boxLeft = 0;
+  let boxTop = 0;
+  let boxWidth = 0;
+  let boxHeight = 0;
+  let rectDirty = true;
+  let hasDrawn = false;
+
+  const syncSize = () => {
+    const nextDpr = Math.min(window.devicePixelRatio || 1, capDpr);
+    const nw = canvas.clientWidth;
+    const nh = canvas.clientHeight;
+    const W = Math.round(nw * nextDpr);
+    const H = Math.round(nh * nextDpr);
+    if (canvas.width !== W || canvas.height !== H) {
+      canvas.width = W;
+      canvas.height = H;
+      hasDrawn = false;
+    }
+    if (!ctx) ctx = canvas.getContext('2d');
+    const changed = nw !== w || nh !== h || nextDpr !== dpr;
+    w = nw;
+    h = nh;
+    dpr = nextDpr;
+    rectDirty = true;
+    return changed;
+  };
+
+  const syncRect = () => {
+    if (!rectDirty) return;
+    const b = canvas.getBoundingClientRect();
+    boxLeft = b.left;
+    boxTop = b.top;
+    boxWidth = b.width;
+    boxHeight = b.height;
+    rectDirty = false;
+  };
+
+  const prepare = (forceFit) => {
+    if (forceFit || !ctx) syncSize();
+    if (!ctx || w <= 0 || h <= 0 || canvas.width <= 0 || canvas.height <= 0) return false;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    return true;
+  };
+
+  const tint = (ink) => {
+    if (!hasDrawn || !ctx || w <= 0 || h <= 0 || canvas.width <= 0 || canvas.height <= 0) return false;
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalCompositeOperation = 'source-in';
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = ink;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.restore();
+    return true;
+  };
+
+  const handleResize = () => {
+    if (syncSize() && w > 0 && h > 0 && onResize) onResize();
+  };
+  const onScroll = () => {
+    rectDirty = true;
+  };
+  const ro =
+    typeof ResizeObserver === 'function'
+      ? new ResizeObserver(() => {
+          if (syncSize() && w > 0 && h > 0 && onResize) onResize();
+        })
+      : null;
+  if (ro) ro.observe(canvas);
+  addEventListener('resize', handleResize);
+  addEventListener('scroll', onScroll, { passive: true });
+
+  return {
+    get ctx() {
+      return ctx;
+    },
+    get w() {
+      return w;
+    },
+    get h() {
+      return h;
+    },
+    get dpr() {
+      return dpr;
+    },
+    get left() {
+      return boxLeft;
+    },
+    get top() {
+      return boxTop;
+    },
+    get boxWidth() {
+      return boxWidth;
+    },
+    get boxHeight() {
+      return boxHeight;
+    },
+    get hasDrawn() {
+      return hasDrawn;
+    },
+    set hasDrawn(v) {
+      hasDrawn = v;
+    },
+    setMaxDpr(next) {
+      capDpr = next;
+    },
+    syncSize,
+    syncRect,
+    prepare,
+    tint,
+    destroy() {
+      if (ro) ro.disconnect();
+      removeEventListener('resize', handleResize);
+      removeEventListener('scroll', onScroll);
+    },
+  };
+}
+
+// Writes [start0, end0, ...] angle intervals in [0, TAU] where a circle at (ox, oy)
+// of radius r intersects [-pad, w + pad] x [-pad, h + pad]. Returns pair count * 2.
+const _visH = new Float64Array(4);
+const _visV = new Float64Array(6);
+function visibleAngleRanges(ox, oy, r, w, h, pad, out) {
+  if (!(r > 0)) return 0;
+  const cMin = (-pad - ox) / r;
+  const cMax = (w + pad - ox) / r;
+  if (cMin > 1 || cMax < -1) return 0;
+  const sMin = (-pad - oy) / r;
+  const sMax = (h + pad - oy) / r;
+  if (sMin > 1 || sMax < -1) return 0;
+  if (cMin <= -1 && cMax >= 1 && sMin <= -1 && sMax >= 1) {
+    out[0] = 0;
+    out[1] = TAU;
+    return 2;
+  }
+  let hn = 0;
+  if (cMin <= -1 && cMax >= 1) {
+    _visH[0] = 0;
+    _visH[1] = TAU;
+    hn = 2;
+  } else {
+    const a0 = cMax >= 1 ? 0 : Math.acos(cMax);
+    const a1 = cMin <= -1 ? Math.PI : Math.acos(cMin);
+    if (a1 >= a0) {
+      _visH[hn++] = a0;
+      _visH[hn++] = a1;
+      if (TAU - a0 > TAU - a1) {
+        _visH[hn++] = TAU - a1;
+        _visH[hn++] = TAU - a0;
+      }
+    }
+  }
+  let vn = 0;
+  if (sMin <= -1 && sMax >= 1) {
+    _visV[0] = 0;
+    _visV[1] = TAU;
+    vn = 2;
+  } else {
+    const phi0 = sMin <= -1 ? -Math.PI * 0.5 : Math.asin(sMin);
+    const phi1 = sMax >= 1 ? Math.PI * 0.5 : Math.asin(sMax);
+    if (phi1 >= phi0) {
+      if (phi0 < 0 && phi1 > 0) {
+        _visV[vn++] = 0;
+        _visV[vn++] = phi1;
+        _visV[vn++] = TAU + phi0;
+        _visV[vn++] = TAU;
+      } else if (phi1 <= 0) {
+        _visV[vn++] = TAU + phi0;
+        _visV[vn++] = TAU + phi1;
+      } else {
+        _visV[vn++] = phi0;
+        _visV[vn++] = phi1;
+      }
+      const l0 = Math.PI - phi1;
+      const l1 = Math.PI - phi0;
+      if (l1 >= l0) {
+        _visV[vn++] = l0;
+        _visV[vn++] = l1;
+      }
+    }
+  }
+  let n = 0;
+  for (let hi = 0; hi < hn; hi += 2) {
+    const ha = _visH[hi];
+    const hb = _visH[hi + 1];
+    for (let vi = 0; vi < vn; vi += 2) {
+      const a = ha > _visV[vi] ? ha : _visV[vi];
+      const b = hb < _visV[vi + 1] ? hb : _visV[vi + 1];
+      if (b > a) {
+        out[n++] = a;
+        out[n++] = b;
+      }
+    }
+  }
+  return n;
 }
 
 export function drawDotArt(ctx, cx, cy, R, options = {}) {
@@ -225,16 +435,15 @@ export function drawPatternSwatch(ctx, w, pattern, shape = 'round') {
   ctx.fill();
 }
 
-// One paced animation driver per canvas. At most one timer or one animation
-// frame is pending at any time: a timeout waits out the rest of the frame
-// budget, then a single requestAnimationFrame draws. Nothing is pending while
-// the document is hidden, the canvas is off screen (IntersectionObserver) or
-// detached, or after stop().
+// One paced animation driver per canvas using a single reusable rAF callback
+// with timestamp delta throttling (full frame rate when `isActive()` is true).
+// Nothing is pending while the document is hidden, in BFCache (pagehide),
+// off screen (IntersectionObserver), detached, or after stop().
 const MOTION_FRAME_MS = 36; // about 28 fps
 
-function ticker(canvas, frameMs, tick) {
-  let timer = 0;
+function ticker(canvas, frameMs, tick, isActive) {
   let raf = 0;
+  let timer = 0;
   let last = 0;
   let on = false;
   let seen = true; // until the observer's first, asynchronous report
@@ -242,39 +451,70 @@ function ticker(canvas, frameMs, tick) {
     typeof IntersectionObserver === 'function'
       ? new IntersectionObserver((entries) => {
           seen = entries[entries.length - 1].isIntersecting;
-          if (seen) schedule();
-          else cancel();
+          if (seen) {
+            last = 0;
+            schedule();
+          } else {
+            cancel();
+          }
         })
       : null;
   const live = () => on && seen && !document.hidden && canvas.isConnected;
   function cancel() {
     if (timer) clearTimeout(timer);
-    if (raf) cancelAnimationFrame(raf);
     timer = 0;
+    if (raf) cancelAnimationFrame(raf);
     raf = 0;
   }
-  function step(now) {
+  function scheduleDelay(waitMs) {
+    if (raf || timer || !live()) return;
+    if (waitMs > 12) {
+      timer = setTimeout(() => {
+        timer = 0;
+        if (!raf && live()) raf = requestAnimationFrame(step);
+      }, waitMs);
+    } else {
+      raf = requestAnimationFrame(step);
+    }
+  }
+  const step = (now) => {
     raf = 0;
     if (!live()) return;
+    const budget = isActive && isActive() ? 0 : frameMs;
+    if (budget > 0 && last > 0 && now - last < budget - 4) {
+      scheduleDelay(Math.max(4, budget - 8 - (now - last)));
+      return;
+    }
     last = now;
     tick(now);
     schedule();
-  }
+  };
   function schedule() {
-    if (timer || raf || !live()) return;
-    // rAF lands up to one display frame after the timeout, so aim a little early.
-    const wait = Math.max(0, frameMs - (performance.now() - last) - 8);
-    timer = setTimeout(() => {
-      timer = 0;
-      if (live()) raf = requestAnimationFrame(step);
-    }, wait);
+    if (raf || timer || !live()) return;
+    const budget = isActive && isActive() ? 0 : frameMs;
+    const waitMs = budget > 0 && last > 0 ? budget - 8 - (performance.now() - last) : 0;
+    scheduleDelay(waitMs);
   }
-  const onVisibility = () => (document.hidden ? cancel() : schedule());
+  const onVisibility = () => {
+    if (document.hidden) cancel();
+    else {
+      last = 0;
+      schedule();
+    }
+  };
+  const onPageHide = () => cancel();
+  const onPageShow = (e) => {
+    if (e && e.persisted) last = 0;
+    schedule();
+  };
   return {
     start() {
       if (on) return;
       on = true;
+      last = 0;
       document.addEventListener('visibilitychange', onVisibility);
+      addEventListener('pagehide', onPageHide);
+      addEventListener('pageshow', onPageShow);
       if (io) io.observe(canvas);
       schedule();
     },
@@ -284,8 +524,56 @@ function ticker(canvas, frameMs, tick) {
       cancel();
       if (io) io.disconnect();
       document.removeEventListener('visibilitychange', onVisibility);
+      removeEventListener('pagehide', onPageHide);
+      removeEventListener('pageshow', onPageShow);
     },
   };
+}
+
+// Motion that rests. `rate()` is 1 while the page was touched in the last
+// `seconds`, and eases to 0 after; `step(dt)` advances it and returns true once
+// it has come to rest, when the caller stops its loop. A pointer movement or
+// the tab coming back calls `onWake`, which starts the loop again.
+function restGovernor(seconds, onWake) {
+  const restMs = seconds * 1000;
+  let wokeAt = performance.now();
+  let rate = 1;
+  let resting = false;
+  const wake = () => {
+    wokeAt = performance.now();
+    if (!resting) return;
+    resting = false;
+    onWake();
+  };
+  const onVisibility = () => {
+    if (!document.hidden) wake();
+  };
+  document.addEventListener('pointermove', wake, { passive: true });
+  document.addEventListener('visibilitychange', onVisibility);
+  return {
+    wake,
+    rate: () => rate,
+    step(dt) {
+      const target = performance.now() - wokeAt < restMs ? 1 : 0;
+      rate += (target - rate) * (1 - Math.exp(-dt * 3));
+      if (target === 0 && rate < 0.02) {
+        rate = 0;
+        resting = true;
+      }
+      return resting;
+    },
+    destroy() {
+      document.removeEventListener('pointermove', wake);
+      document.removeEventListener('visibilitychange', onVisibility);
+    },
+  };
+}
+
+function normInto(out, x, y, z) {
+  const l = Math.sqrt(x * x + y * y + z * z) || 1;
+  out[0] = x / l;
+  out[1] = y / l;
+  out[2] = z / l;
 }
 
 export function mountDotArtHero(canvas, initial = {}) {
@@ -300,99 +588,154 @@ export function mountDotArtHero(canvas, initial = {}) {
     mode: initial.mode || 'idle', // 'idle' | 'loading' | 'agent'
     trackPointer: initial.trackPointer !== false,
     fixedDots: initial.fixedDots || null,
+    ink: parseHex(initial.ink) || null,
   };
 
   let ink = '#000000';
   const readInk = () => {
-    ink = parseHex(getComputedStyle(root).getPropertyValue('--ink')) || '#000000';
+    ink =
+      state.ink ||
+      parseHex(getComputedStyle(canvas).getPropertyValue('--ink')) ||
+      parseHex(getComputedStyle(root).getPropertyValue('--ink')) ||
+      '#000000';
   };
 
-  let pointer = null;
+  let pointerX = 0;
+  let pointerY = 0;
+  let hasPointer = false;
+  let activeUntil = 0;
+  let lastT = 0;
+  let drift = 0; // the resting light's own clock: it slows to a stop at rest
+  let rest = null;
   const light = [...KEY_LIGHT];
+  const targetVec = [0, 0, 1];
+  const lightOut = [0, 0, 1];
+  const lightOut2 = [0, 0, 1];
+  const singleLights = [lightOut];
+  const dualLights = [lightOut, lightOut2];
+  const drawOpts = {
+    pattern: state.pattern,
+    shape: state.shape,
+    n: 25,
+    lights: singleLights,
+    amb: 0.5,
+  };
 
-  function draw(t) {
+  const t0 = performance.now();
+  const clock = () => (performance.now() - t0) / 1000;
+
+  const surface = createSurface(canvas, initial.maxDpr ?? 3, () => {
+    draw(motion.matches ? 0 : clock(), false);
+  });
+
+  function draw(t, forceFit = false) {
+    const dt = Math.max(0, t - lastT);
+    lastT = t;
+    drift += Math.min(dt, 0.1) * (rest ? rest.rate() : 1);
     const still = motion.matches;
-    const [ctx, w, h] = fitCanvas(canvas);
-    if (!w || !h) return;
+    if (!surface.prepare(forceFit)) return;
+    const ctx = surface.ctx;
+    const w = surface.w;
+    const h = surface.h;
     const size = Math.min(w, h);
     let lights;
     if (state.mode === 'agent' && !still) {
       const a = t * 1.8;
-      lights = [
-        norm(Math.cos(a) * 0.72, Math.sin(a) * 0.55, 0.52),
-        norm(Math.cos(-a + Math.PI) * 0.72, Math.sin(-a + Math.PI) * 0.55, 0.52),
-      ];
+      normInto(lightOut, Math.cos(a) * 0.72, Math.sin(a) * 0.55, 0.52);
+      normInto(lightOut2, Math.cos(-a + Math.PI) * 0.72, Math.sin(-a + Math.PI) * 0.55, 0.52);
+      lights = dualLights;
     } else if (state.mode === 'loading' && !still) {
       const a = t * 3.1;
-      lights = [norm(Math.cos(a) * 0.75, Math.sin(a) * 0.65, 0.45)];
+      normInto(lightOut, Math.cos(a) * 0.75, Math.sin(a) * 0.65, 0.45);
+      lights = singleLights;
     } else {
-      let target;
-      if (pointer && !still && state.trackPointer) {
-        const box = canvas.getBoundingClientRect();
-        let x = (pointer[0] - (box.left + box.width / 2)) / (box.width * 0.75);
-        let y = (pointer[1] - (box.top + box.height / 2)) / (box.width * 0.75);
-        const l = Math.hypot(x, y);
-        if (l > 0.92) {
-          x *= 0.92 / l;
-          y *= 0.92 / l;
+      if (hasPointer && !still && state.trackPointer) {
+        surface.syncRect();
+        const bw = surface.boxWidth;
+        if (bw > 0) {
+          let x = (pointerX - (surface.left + bw / 2)) / (bw * 0.75);
+          let y = (pointerY - (surface.top + surface.boxHeight / 2)) / (bw * 0.75);
+          const l = Math.sqrt(x * x + y * y);
+          if (l > 0.92) {
+            x *= 0.92 / l;
+            y *= 0.92 / l;
+          }
+          normInto(targetVec, x, y, Math.sqrt(Math.max(0.06, 1 - x * x - y * y)));
+        } else {
+          normInto(targetVec, KEY_LIGHT[0], KEY_LIGHT[1], KEY_LIGHT[2]);
         }
-        target = norm(x, y, Math.sqrt(Math.max(0.06, 1 - x * x - y * y)));
       } else {
-        const a = still ? 0 : t * 0.22;
-        target = norm(
-          -0.24 + Math.cos(a) * 0.2,
-          -0.28 + Math.sin(a) * 0.14,
-          0.93,
-        );
+        const a = still ? 0 : drift * 0.22;
+        normInto(targetVec, -0.24 + Math.cos(a) * 0.2, -0.28 + Math.sin(a) * 0.14, 0.93);
       }
-      const k = still ? 1 : 0.1;
-      for (let i = 0; i < 3; i++) light[i] += (target[i] - light[i]) * k;
-      lights = [norm(...light)];
+      const k = still ? 1 : 1 - Math.exp(-Math.min(dt, 0.05) * 6.5);
+      for (let i = 0; i < 3; i++) light[i] += (targetVec[i] - light[i]) * k;
+      normInto(lightOut, light[0], light[1], light[2]);
+      lights = singleLights;
     }
 
     ctx.fillStyle = ink;
-    const n = state.fixedDots ?? state.density * 3 - 2;
-    drawDotArt(ctx, w / 2, h / 2, size * 0.48, {
-      pattern: state.pattern,
-      shape: state.shape,
-      n,
-      lights,
-      amb: 0.5,
-    });
+    drawOpts.pattern = state.pattern;
+    drawOpts.shape = state.shape;
+    drawOpts.n = state.fixedDots ?? state.density * 3 - 2;
+    drawOpts.lights = lights;
+    drawDotArt(ctx, w / 2, h / 2, size * 0.48, drawOpts);
+    surface.hasDrawn = true;
   }
 
-  const t0 = performance.now();
-  const clock = () => (performance.now() - t0) / 1000;
-  const loop = ticker(canvas, MOTION_FRAME_MS, () => draw(clock()));
+  const loop = ticker(
+    canvas,
+    MOTION_FRAME_MS,
+    () => {
+      const before = lastT;
+      draw(clock(), false);
+      // At rest the light has stopped and nothing more is drawn. The spinner
+      // and the agent lights never rest.
+      if (rest && state.mode === 'idle' && rest.step(Math.min(lastT - before, 0.1))) loop.stop();
+    },
+    () => performance.now() < activeUntil,
+  );
 
   // Reduced motion: one frame, no timer and no animation frame.
   function start() {
     if (motion.matches) {
       loop.stop();
-      draw(0);
+      lastT = 0;
+      draw(0, true);
     } else {
-      draw(clock());
+      const nowT = clock();
+      lastT = nowT;
+      draw(nowT, true);
       loop.start();
     }
   }
+  if (initial.rest > 0) {
+    rest = restGovernor(initial.rest, () => {
+      if (motion.matches) return;
+      lastT = clock();
+      loop.start();
+    });
+  }
 
-  const redraw = () => {
+  const redraw = (forceFit = true) => {
     readInk();
-    draw(motion.matches ? 0 : clock());
+    draw(motion.matches ? 0 : clock(), forceFit);
   };
 
   const onPointerMove = (e) => {
-    pointer = [e.clientX, e.clientY];
+    pointerX = e.clientX;
+    pointerY = e.clientY;
+    hasPointer = true;
+    activeUntil = performance.now() + 1200;
   };
   const onPointerLeave = () => {
-    pointer = null;
+    hasPointer = false;
+    activeUntil = performance.now() + 1200;
   };
-  const onDarkChange = () => redraw();
-  const onResize = () => redraw();
+  const onDarkChange = () => redraw(false);
 
   dark.addEventListener('change', onDarkChange);
   motion.addEventListener('change', start);
-  addEventListener('resize', onResize);
   if (state.trackPointer) {
     root.addEventListener('pointermove', onPointerMove);
     root.addEventListener('pointerleave', onPointerLeave);
@@ -402,19 +745,38 @@ export function mountDotArtHero(canvas, initial = {}) {
   start();
 
   return {
+    setInk(nextInk) {
+      const prevStateInk = state.ink;
+      const prevInk = ink;
+      const parsed = parseHex(nextInk);
+      state.ink = parsed || null;
+      if (parsed) {
+        ink = parsed;
+      } else {
+        readInk();
+      }
+      if (state.ink === prevStateInk && ink === prevInk) return;
+      if (ink === prevInk) return;
+      if (surface.tint(ink)) return;
+      draw(motion.matches ? 0 : clock(), false);
+    },
     update(patch = {}) {
       if (patch.pattern) state.pattern = patch.pattern;
       if (patch.shape) state.shape = patch.shape;
       if (typeof patch.density === 'number') state.density = patch.density;
       if (patch.mode) state.mode = patch.mode;
-      redraw();
+      if ('fixedDots' in patch) state.fixedDots = patch.fixedDots;
+      if ('ink' in patch) state.ink = parseHex(patch.ink) || null;
+      redraw(false);
+      if (rest && patch.mode) rest.wake();
     },
     redraw,
     destroy() {
       loop.stop();
+      if (rest) rest.destroy();
+      surface.destroy();
       dark.removeEventListener('change', onDarkChange);
       motion.removeEventListener('change', start);
-      removeEventListener('resize', onResize);
       if (state.trackPointer) {
         root.removeEventListener('pointermove', onPointerMove);
         root.removeEventListener('pointerleave', onPointerLeave);
@@ -456,7 +818,7 @@ function addDot(ctx, x, y, r, square) {
 }
 
 // Pre-allocated O(N) painter's-algorithm depth bucket buffers (zero GC per frame)
-const MAX_SCENE_DOTS = 4400;
+const MAX_SCENE_DOTS = 8000;
 const BUCKET_COUNT = 8;
 const _dotX = new Float32Array(MAX_SCENE_DOTS);
 const _dotY = new Float32Array(MAX_SCENE_DOTS);
@@ -465,6 +827,101 @@ const _dotSq = new Uint8Array(MAX_SCENE_DOTS);
 const _dotNext = new Int32Array(MAX_SCENE_DOTS);
 const _bucketHead = new Int32Array(BUCKET_COUNT);
 let _dotCount = 0;
+
+const _shield = {
+  w: 0, h: 0, cx: 0, cy: 0, base: 0, unit: 1, lensR: 1, invLensR: 1,
+  lensThreshold: 1, invRimWidth: 1, invFresnelSpan: 1,
+  e1x: 0, e1y: 0, e2x: 0, e2y: 0, e3x: 0, e3y: 0,
+  k1: 0, k2: 0, k3: 0, km: 0, kf: 0, t1: 0, t2: 0, t3: 0, tm: 0, tf: 0,
+  calmBreathPhase: 0, sleepRate: 1, sleepScale: 1, shieldMix: 1, alpha: 1, square: false,
+};
+
+function plotShieldDot(sx, sy) {
+  const s = _shield;
+  const edgeX = smoothstep(8, 34, sx) * smoothstep(8, 34, s.w - sx);
+  const edgeY = smoothstep(46, 94, sy) * smoothstep(50, 98, s.h - sy);
+  const edge = edgeX * edgeY;
+  if (edge < 0.04) return;
+
+  const dx = sx - s.cx;
+  const dy = sy - s.cy;
+  const d = Math.sqrt(dx * dx + dy * dy);
+  const rimDelta = (d - s.lensR) * s.invRimWidth;
+  const rimClear = 1 - Math.exp(-(rimDelta * rimDelta)) * 0.88 * s.shieldMix;
+
+  const d1x = sx - s.e1x;
+  const d1y = sy - s.e1y;
+  const d2x = sx - s.e2x;
+  const d2y = sy - s.e2y;
+  const d3x = sx - s.e3x;
+  const d3y = sy - s.e3y;
+  const d1 = Math.sqrt(d1x * d1x + d1y * d1y);
+  const d2 = Math.sqrt(d2x * d2x + d2y * d2y);
+  const d3 = Math.sqrt(d3x * d3x + d3y * d3y);
+  const w1 = Math.sin(d1 * s.k1 - s.t1);
+  const w2 = Math.sin(d2 * s.k2 - s.t2);
+  const w3 = Math.sin(d3 * s.k3 - s.t3);
+  const moire = Math.cos((d1 - d2) * s.km + s.tm);
+  let rawWave = ((w1 + w2 + w3 * 0.82) / 2.82) * 0.68 + moire * 0.32;
+  if (s.shieldMix > 0.02 && d > s.lensThreshold) {
+    const dr = d - s.lensR;
+    const fresnel = Math.sin(dr * s.kf - s.tf) * Math.exp(-dr * s.invFresnelSpan);
+    rawWave = clamp(rawWave + fresnel * 0.62 * s.shieldMix, -1, 1);
+  }
+  const extEnergy = 0.5 + 0.5 * rawWave;
+  const extSharp = Math.pow(extEnergy, 1.48);
+
+  if (d < s.lensR) {
+    const radialNorm = d * s.invLensR;
+    const calmBreath = 0.5 + 0.5 * Math.sin(s.calmBreathPhase - radialNorm * 4.8);
+    const cD = (radialNorm - 0.54) / 0.14;
+    const kD = (radialNorm - 0.22) / 0.1;
+    const crystalRing = Math.exp(-(cD * cD)) * 0.22;
+    const coreRing = Math.exp(-(kD * kD)) * 0.28;
+    const centerCut = smoothstep(0.05, 0.13, radialNorm);
+    const calmVal = (0.38 + calmBreath * 0.34 + crystalRing + coreRing) * s.sleepScale * centerCut;
+
+    const calmDotR = (0.58 + calmVal * 1.28) * s.unit * smoothstep(1.02, 0.88, radialNorm);
+    const chaosDotR = (0.28 + extSharp * 2.38) * s.unit;
+    const dotR = lerp(chaosDotR, calmDotR, s.shieldMix) * edge * rimClear * s.alpha;
+    const depth = lerp(0.14 + extSharp * 0.84, 0.52 + calmVal * 0.44, s.shieldMix);
+    pushDot(sx, sy, dotR, clamp(depth, 0, 1), s.shieldMix > 0.5 ? false : s.square);
+  } else {
+    const radialFade = smoothstep(s.base * 0.68, s.lensR * 1.04, d);
+    const r = (0.26 + extSharp * 2.38) * s.unit * edge * rimClear * (0.58 + 0.42 * radialFade) * s.alpha;
+    const depth = clamp(0.1 + extSharp * 0.88, 0, 1);
+    pushDot(sx, sy, r, depth, s.square);
+  }
+}
+
+// Hoisted scratch buffers for 3D Möbius & scene light vectors
+const CONV_P0 = new Float32Array(3);
+const CONV_PU = new Float32Array(3);
+const CONV_PV = new Float32Array(3);
+
+function evalMobius(u, v, twistShift, swell, flowPhase, out) {
+  const harmonic = 3 * u + twistShift * 0.45;
+  const majorR = 0.64 + 0.13 * Math.cos(harmonic);
+  const cu = Math.cos(u);
+  const su = Math.sin(u);
+
+  const x0 = majorR * cu * 0.94;
+  const y0 = majorR * su * 1.12;
+  const z0 = 0.24 * Math.sin(harmonic);
+
+  const twist = 1.5 * u + twistShift * 0.5;
+  const ct = Math.cos(twist);
+  const st = Math.sin(twist);
+
+  const halfW = (0.295 + swell * 0.045) * (1 + 0.14 * Math.sin(2 * u - flowPhase * 0.6));
+  const ribS = v * halfW;
+
+  const laminarRipple = Math.sin(u * 4 - flowPhase * 2.2 + v * 2.4) * 0.022;
+  const shift = ribS * ct - laminarRipple * st;
+  out[0] = x0 + cu * shift;
+  out[1] = y0 + su * shift * 1.06;
+  out[2] = z0 + ribS * st + laminarRipple * ct;
+}
 
 function resetBuckets() {
   _dotCount = 0;
@@ -611,7 +1068,13 @@ export function mountDotArtScene(canvas, initial = {}) {
     const Hz = hz / hLen;
 
     // Subtle opposite rim light to carve the lower-right contour cleanly
-    const rim = norm(0.64 - px * 0.22, 0.5 - py * 0.18, 0.58);
+    const rx0 = 0.64 - px * 0.22;
+    const ry0 = 0.5 - py * 0.18;
+    const rz0 = 0.58;
+    const rLen = Math.sqrt(rx0 * rx0 + ry0 * ry0 + rz0 * rz0) || 1;
+    const rimX = rx0 / rLen;
+    const rimY = ry0 / rLen;
+    const rimZ = rz0 / rLen;
     const lightAngle = Math.atan2(Ly, Lx);
 
     // Two gentle parallax planes: quiet dial plane behind, sculptural mark in front
@@ -654,22 +1117,25 @@ export function mountDotArtScene(canvas, initial = {}) {
     }
 
     // 2. Two quiet fine-pitched concentric halftone latitude orbits softly lit by pointer tilt
-    const rings = [
-      { rad: base * 0.348, count: 60, rMin: 0.54, rMax: 1.2, depthScale: 0.72, phase: -t * 0.008 },
-      { rad: base * 0.306, count: 48, rMin: 0.46, rMax: 1.0, depthScale: 0.58, phase: t * 0.006 },
-    ];
-    for (const ring of rings) {
-      for (let i = 0; i < ring.count; i++) {
-        const a = (i / ring.count) * TAU + ring.phase;
+    const ringSq = square || isMatrix;
+    for (let ringIdx = 0; ringIdx < 2; ringIdx++) {
+      const rRad = ringIdx === 0 ? base * 0.348 : base * 0.306;
+      const rCount = ringIdx === 0 ? 60 : 48;
+      const rMin = ringIdx === 0 ? 0.54 : 0.46;
+      const rMax = ringIdx === 0 ? 1.2 : 1.0;
+      const dScale = ringIdx === 0 ? 0.72 : 0.58;
+      const rPhase = ringIdx === 0 ? -t * 0.008 : t * 0.006;
+      for (let i = 0; i < rCount; i++) {
+        const a = (i / rCount) * TAU + rPhase;
         const sheen = 0.5 + 0.5 * Math.cos(a - lightAngle);
-        const r = lerp(ring.rMin, ring.rMax, Math.pow(sheen, 1.45)) * unit * alpha;
-        const depth = clamp((0.14 + sheen * 0.65) * ring.depthScale, 0, 1);
+        const r = lerp(rMin, rMax, Math.pow(sheen, 1.45)) * unit * alpha;
+        const depth = clamp((0.14 + sheen * 0.65) * dScale, 0, 1);
         pushDot(
-          dialCx + Math.cos(a) * ring.rad,
-          dialCy + Math.sin(a) * ring.rad,
+          dialCx + Math.cos(a) * rRad,
+          dialCy + Math.sin(a) * rRad,
           r,
           depth,
-          square || isMatrix,
+          ringSq,
         );
       }
     }
@@ -766,7 +1232,7 @@ export function mountDotArtScene(canvas, initial = {}) {
     ctx.beginPath();
     for (const [x, y, nx, ny, nz, cover] of pts) {
       const diff = Math.max(0, nx * Lx + ny * Ly + nz * Lz);
-      const rimLit = Math.max(0, nx * rim[0] + ny * rim[1] + nz * rim[2]) * 0.34;
+      const rimLit = Math.max(0, nx * rimX + ny * rimY + nz * rimZ) * 0.34;
       const spec = Math.pow(Math.max(0, nx * Hx + ny * Hy + nz * Hz), 5.0) * 0.24;
       const amb = 0.26 * (0.45 + 0.55 * nz);
       const tone = clamp(amb + 0.64 * diff + rimLit + spec, 0.14, 1.0);
@@ -790,14 +1256,14 @@ export function mountDotArtScene(canvas, initial = {}) {
     const cx = w * 0.5 + px * 7;
     const cy = h * 0.495 + py * 7;
     const base = Math.min(w, h);
-    const scaleR = base * 0.415;
+    const scaleR = base * 0.375;
     const unit = clamp(base / 440, 0.68, 1.18);
     const square = state.shape === 'square';
 
     const lx = -0.32 + px * 0.44;
     const ly = -0.38 + py * 0.36;
     const lz = 0.87;
-    const lLen = Math.hypot(lx, ly, lz) || 1;
+    const lLen = Math.sqrt(lx * lx + ly * ly + lz * lz) || 1;
     const Lx = lx / lLen;
     const Ly = ly / lLen;
     const Lz = lz / lLen;
@@ -812,42 +1278,10 @@ export function mountDotArtScene(canvas, initial = {}) {
     const twistShift = curConv.twist + convergePhase;
     const hasSource = state.importSource && state.importSource !== 'fresh';
     const flowPhase = convergePhase * 1.45;
-
-    // Evaluate point on the 3-half-twist Umbilic Möbius braided ribbon
-    const evalMobius = (u, v, out) => {
-      const harmonic = 3 * u + twistShift * 0.45;
-      const majorR = 0.64 + 0.13 * Math.cos(harmonic);
-      const cu = Math.cos(u);
-      const su = Math.sin(u);
-
-      // Centerline (graceful sculpted vertical-bias trefoil loop)
-      const x0 = majorR * cu * 0.94;
-      const y0 = majorR * su * 1.12;
-      const z0 = 0.24 * Math.sin(harmonic);
-
-      // Local radial outward vector and binormal (z-axis)
-      const twist = 1.5 * u + twistShift * 0.5;
-      const ct = Math.cos(twist);
-      const st = Math.sin(twist);
-
-      // Ribbon width gently breathes along the braided twist
-      const halfW = (0.295 + curConv.swell * 0.045) * (1 + 0.14 * Math.sin(2 * u - flowPhase * 0.6));
-      const ribS = v * halfW;
-
-      // Subtle laminar wave undulation normal to the ribbon surface
-      const laminarRipple = Math.sin(u * 4 - flowPhase * 2.2 + v * 2.4) * 0.022;
-      const outX = cu * (ribS * ct + laminarRipple * -st);
-      const outY = su * (ribS * ct + laminarRipple * -st) * 1.06;
-      const outZ = ribS * st + laminarRipple * ct;
-
-      out[0] = x0 + outX;
-      out[1] = y0 + outY;
-      out[2] = z0 + outZ;
-    };
-
-    const p0 = [0, 0, 0];
-    const pu = [0, 0, 0];
-    const pv = [0, 0, 0];
+    const swell = curConv.swell;
+    const p0 = CONV_P0;
+    const pu = CONV_PU;
+    const pv = CONV_PV;
 
     resetBuckets();
 
@@ -870,9 +1304,9 @@ export function mountDotArtScene(canvas, initial = {}) {
 
       for (let i = 0; i < uSteps; i++) {
         const u = i * du + uStagger;
-        evalMobius(u, vBase, p0);
-        evalMobius(u + epsU, vBase, pu);
-        evalMobius(u, vBase + epsV, pv);
+        evalMobius(u, vBase, twistShift, swell, flowPhase, p0);
+        evalMobius(u + epsU, vBase, twistShift, swell, flowPhase, pu);
+        evalMobius(u, vBase + epsV, twistShift, swell, flowPhase, pv);
 
         // Analytic tangent vectors & surface normal (non-orientable -> double-sided lighting)
         const tux = pu[0] - p0[0];
@@ -885,10 +1319,10 @@ export function mountDotArtScene(canvas, initial = {}) {
         const n0x = tuy * tvz - tuz * tvy;
         const n0y = tuz * tvx - tux * tvz;
         const n0z = tux * tvy - tuy * tvx;
-        const nLen = Math.hypot(n0x, n0y, n0z) || 1;
-        let nx = n0x / nLen;
-        let ny = n0y / nLen;
-        let nz = n0z / nLen;
+        const nLen = Math.sqrt(n0x * n0x + n0y * n0y + n0z * n0z) || 1;
+        const nx = n0x / nLen;
+        const ny = n0y / nLen;
+        const nz = n0z / nLen;
 
         // Rotate point & normal into camera space (Y yaw then X pitch)
         const x1 = p0[0] * cosY + p0[2] * sinY;
@@ -1012,88 +1446,48 @@ export function mountDotArtScene(canvas, initial = {}) {
     const k1 = 0.135 / unit;
     const k2 = 0.158 / unit;
     const k3 = 0.112 / unit;
-
-    const evalInterference = (sx, sy, dCenter) => {
-      const d1 = Math.hypot(sx - e1x, sy - e1y);
-      const d2 = Math.hypot(sx - e2x, sy - e2y);
-      const d3 = Math.hypot(sx - e3x, sy - e3y);
-      const w1 = Math.sin(d1 * k1 - t * 2.15);
-      const w2 = Math.sin(d2 * k2 - t * 1.82);
-      const w3 = Math.sin(d3 * k3 - t * 1.48);
-      // Coherent Moiré beat interference between opposing wavefronts
-      const moire = Math.cos((d1 - d2) * (0.105 / unit) + t * 0.85);
-      let field = (w1 + w2 + w3 * 0.82) / 2.82;
-      field = field * 0.68 + moire * 0.32;
-
-      // Fresnel diffraction fringes wrapping crisply outside the active lens
-      if (shieldMix > 0.02 && dCenter > lensR * 0.96) {
-        const dr = dCenter - lensR;
-        const fresnel = Math.sin(dr * (0.24 / unit) - t * 2.4) * Math.exp(-dr / (base * 0.22));
-        field = clamp(field + fresnel * 0.62 * shieldMix, -1, 1);
-      }
-      return field;
-    };
+    const km = 0.105 / unit;
+    const kf = 0.24 / unit;
+    const invFresnelSpan = 1 / (base * 0.22);
+    const t1 = t * 2.15;
+    const t2 = t * 1.82;
+    const t3 = t * 1.48;
+    const tm = t * 0.85;
+    const tf = t * 2.4;
 
     resetBuckets();
 
-    // 1. High-resolution optical Moiré lattice (~2,400 crisp micro-dots)
-    const step = clamp(base / 39, 9.2, 13.0);
+    // 1. High-resolution optical Moiré lattice adapted gently for large viewports
+    const step = Math.max(clamp(base / 39, 9.2, 13.0), Math.sqrt((w * h) / 6000));
     const rise = (step * Math.sqrt(3)) / 2;
     const cols = Math.ceil(w / step) + 2;
     const rows = Math.ceil(h / rise) + 2;
     const halfCols = Math.floor(cols / 2);
     const halfRows = Math.floor(rows / 2);
+    const invRimWidth = 1 / (step * 0.62);
+    const invLensR = 1 / lensR;
+    const calmBreathPhase = t * 1.2 * sleepRate;
+    const lensThreshold = lensR * 0.96;
 
-    const plotOpticalDot = (sx, sy) => {
-      // Clean HUD-safe margin vignette
-      const edgeX = smoothstep(8, 34, sx) * smoothstep(8, 34, w - sx);
-      const edgeY = smoothstep(46, 94, sy) * smoothstep(50, 98, h - sy);
-      const edge = edgeX * edgeY;
-      if (edge < 0.04) return;
-
-      const dx = sx - cx;
-      const dy = sy - cy;
-      const d = Math.hypot(dx, dy);
-
-      // Clear a razor-thin channel right on the refractive arc so the lens rim reads crisply
-      const rimClear = 1 - Math.exp(-Math.pow((d - lensR) / (step * 0.62), 2)) * 0.88 * shieldMix;
-
-      // Unfiltered external wave interference value in [0, 1]
-      const rawWave = evalInterference(sx, sy, d);
-      const extEnergy = 0.5 + 0.5 * rawWave;
-      const extSharp = Math.pow(extEnergy, 1.48);
-
-      if (d < lensR) {
-        // Inside the refractive lens: blends smoothly from unfiltered interference (shield off)
-        // to crystalline hexagonal order (shield on)
-        const radialNorm = d / lensR;
-        const calmBreath = 0.5 + 0.5 * Math.sin(t * 1.2 * sleepRate - radialNorm * 4.8);
-        const crystalRing = Math.exp(-Math.pow((radialNorm - 0.54) / 0.14, 2)) * 0.22;
-        const coreRing = Math.exp(-Math.pow((radialNorm - 0.22) / 0.1, 2)) * 0.28;
-        const centerCut = smoothstep(0.05, 0.13, radialNorm);
-        const calmVal = (0.38 + calmBreath * 0.34 + crystalRing + coreRing) * sleepScale * centerCut;
-
-        const calmDotR = (0.58 + calmVal * 1.28) * unit * smoothstep(1.02, 0.88, radialNorm);
-        const chaosDotR = (0.28 + extSharp * 2.38) * unit;
-        const dotR = lerp(chaosDotR, calmDotR, shieldMix) * edge * rimClear * alpha;
-        const depth = lerp(0.14 + extSharp * 0.84, 0.52 + calmVal * 0.44, shieldMix);
-        pushDot(sx, sy, dotR, clamp(depth, 0, 1), shieldMix > 0.5 ? false : square);
-      } else {
-        // Outside the lens: rich high-frequency Moiré / acoustic diffraction wavefronts
-        const radialFade = smoothstep(base * 0.68, lensR * 1.04, d);
-        const r = (0.26 + extSharp * 2.38) * unit * edge * rimClear * (0.58 + 0.42 * radialFade) * alpha;
-        const depth = clamp(0.1 + extSharp * 0.88, 0, 1);
-        pushDot(sx, sy, r, depth, square);
-      }
-    };
+    _shield.w = w; _shield.h = h; _shield.cx = cx; _shield.cy = cy;
+    _shield.base = base; _shield.unit = unit; _shield.lensR = lensR;
+    _shield.invLensR = invLensR; _shield.lensThreshold = lensThreshold;
+    _shield.invRimWidth = invRimWidth; _shield.invFresnelSpan = invFresnelSpan;
+    _shield.e1x = e1x; _shield.e1y = e1y; _shield.e2x = e2x; _shield.e2y = e2y;
+    _shield.e3x = e3x; _shield.e3y = e3y; _shield.k1 = k1; _shield.k2 = k2;
+    _shield.k3 = k3; _shield.km = km; _shield.kf = kf; _shield.t1 = t1;
+    _shield.t2 = t2; _shield.t3 = t3; _shield.tm = tm; _shield.tf = tf;
+    _shield.calmBreathPhase = calmBreathPhase; _shield.sleepRate = sleepRate;
+    _shield.sleepScale = sleepScale; _shield.shieldMix = shieldMix;
+    _shield.alpha = alpha; _shield.square = square;
 
     if (state.pattern === 'spiral') {
       const count = 2350;
-      const maxRad = Math.hypot(w, h) * 0.52;
+      const maxRad = Math.sqrt(w * w + h * h) * 0.52;
       for (let i = 0; i < count; i++) {
         const rad = Math.sqrt((i + 0.5) / count) * maxRad;
         const a = i * GOLDEN_ANGLE;
-        plotOpticalDot(cx + Math.cos(a) * rad, cy + Math.sin(a) * rad);
+        plotShieldDot(cx + Math.cos(a) * rad, cy + Math.sin(a) * rad);
       }
     } else if (state.pattern === 'matrix') {
       const mStep = step * 0.96;
@@ -1103,7 +1497,7 @@ export function mountDotArtScene(canvas, initial = {}) {
       const hr = Math.floor(mRows / 2);
       for (let j = -hr; j <= hr; j++) {
         for (let i = -hc; i <= hc; i++) {
-          plotOpticalDot(cx + i * mStep, cy + j * mStep);
+          plotShieldDot(cx + i * mStep, cy + j * mStep);
         }
       }
     } else {
@@ -1112,7 +1506,7 @@ export function mountDotArtScene(canvas, initial = {}) {
         const sy = cy + j * rise;
         const xOff = j & 1 ? step * 0.5 : 0;
         for (let i = -halfCols; i <= halfCols; i++) {
-          plotOpticalDot(cx + i * step + xOff, sy);
+          plotShieldDot(cx + i * step + xOff, sy);
         }
       }
     }
@@ -1146,7 +1540,20 @@ export function mountDotArtScene(canvas, initial = {}) {
       const ny = Math.sin(a);
       const sx = cx + nx * (lensR + 5.5 * unit);
       const sy = cy + ny * (lensR + 5.5 * unit);
-      const hit = 0.5 + 0.5 * evalInterference(sx, sy, lensR + 8);
+      const d1x = sx - e1x;
+      const d1y = sy - e1y;
+      const d2x = sx - e2x;
+      const d2y = sy - e2y;
+      const d3x = sx - e3x;
+      const d3y = sy - e3y;
+      const d1 = Math.sqrt(d1x * d1x + d1y * d1y);
+      const d2 = Math.sqrt(d2x * d2x + d2y * d2y);
+      const d3 = Math.sqrt(d3x * d3x + d3y * d3y);
+      let raw = ((Math.sin(d1 * k1 - t1) + Math.sin(d2 * k2 - t2) + Math.sin(d3 * k3 - t3) * 0.82) / 2.82) * 0.68 + Math.cos((d1 - d2) * km + tm) * 0.32;
+      if (shieldMix > 0.02) {
+        raw = clamp(raw + Math.sin(8 * kf - tf) * Math.exp(-8 * invFresnelSpan) * 0.62 * shieldMix, -1, 1);
+      }
+      const hit = 0.5 + 0.5 * raw;
       const dotR = lerp(0.55, (1.05 + hit * 1.45), shieldMix) * unit * alpha;
       addDot(ctx, sx, sy, dotR, false);
     }
@@ -1208,16 +1615,21 @@ export function mountDotArtScene(canvas, initial = {}) {
 
     // Dual counter-rotating phase lights when Working; poised studio key when Paused / Human Control
     const lA = t * 1.45;
-    const l1 = norm(
-      lerp(-0.34 + px * 0.3, Math.cos(lA) * 0.82, activeMix),
-      lerp(-0.36 + py * 0.25, Math.sin(lA) * 0.56, activeMix),
-      lerp(0.87, 0.54, activeMix),
-    );
-    const l2 = norm(
-      Math.cos(-lA + Math.PI) * 0.82,
-      Math.sin(-lA + Math.PI) * 0.56,
-      0.54,
-    );
+    const l1x0 = lerp(-0.34 + px * 0.3, Math.cos(lA) * 0.82, activeMix);
+    const l1y0 = lerp(-0.36 + py * 0.25, Math.sin(lA) * 0.56, activeMix);
+    const l1z0 = lerp(0.87, 0.54, activeMix);
+    const l1Len = Math.sqrt(l1x0 * l1x0 + l1y0 * l1y0 + l1z0 * l1z0) || 1;
+    const l1x = l1x0 / l1Len;
+    const l1y = l1y0 / l1Len;
+    const l1z = l1z0 / l1Len;
+
+    const l2x0 = Math.cos(-lA + Math.PI) * 0.82;
+    const l2y0 = Math.sin(-lA + Math.PI) * 0.56;
+    const l2z0 = 0.54;
+    const l2Len = Math.sqrt(l2x0 * l2x0 + l2y0 * l2y0 + l2z0 * l2z0) || 1;
+    const l2x = l2x0 / l2Len;
+    const l2y = l2y0 / l2Len;
+    const l2z = l2z0 / l2Len;
 
     resetBuckets();
 
@@ -1249,9 +1661,9 @@ export function mountDotArtScene(canvas, initial = {}) {
       const py2d = cy + sy2 * sphereR * persp;
 
       // Dual-harmonic illumination on sphere surface
-      let lit = clamp(sx1 * l1[0] + sy2 * l1[1] + sz2 * l1[2], 0, 1);
+      let lit = clamp(sx1 * l1x + sy2 * l1y + sz2 * l1z, 0, 1);
       if (activeMix > 0.02) {
-        const lit2 = clamp(sx1 * l2[0] + sy2 * l2[1] + sz2 * l2[2], 0, 1);
+        const lit2 = clamp(sx1 * l2x + sy2 * l2y + sz2 * l2z, 0, 1);
         lit = Math.max(lit, lit2 * activeMix);
       }
       // Subtle equatorial meridian band highlight when locked in Human Control
@@ -1428,11 +1840,21 @@ export function mountDotArtScene(canvas, initial = {}) {
     orbitalPhase += orbSpeed * clampedDt;
   }
 
-  function draw(t, dt) {
+  const t0 = performance.now();
+  let lastNow = t0;
+  let activeUntil = 0;
+
+  const surface = createSurface(canvas, initial.maxDpr ?? 3, () => {
+    draw(motion.matches ? 0 : (performance.now() - t0) / 1000, 0, false);
+  });
+
+  function draw(t, dt, forceFit = false) {
     const still = motion.matches;
     stepPhysics(dt, still);
-    const [ctx, w, h] = fitCanvas(canvas);
-    if (!w || !h) return;
+    if (!surface.prepare(forceFit)) return;
+    const ctx = surface.ctx;
+    const w = surface.w;
+    const h = surface.h;
 
     const blend = smoothstep(0, 1, state.sceneBlend);
     if (blend < 0.99 && state.prevScene !== state.scene) {
@@ -1441,52 +1863,57 @@ export function mountDotArtScene(canvas, initial = {}) {
     } else {
       renderSceneByName(state.scene, ctx, w, h, t, 1);
     }
+    surface.hasDrawn = true;
   }
 
-  const t0 = performance.now();
-  let lastNow = t0;
-
   // stepPhysics clamps dt, so a frame after a pause does not jump.
-  const loop = ticker(canvas, MOTION_FRAME_MS, (now) => {
-    const dt = (now - lastNow) / 1000;
-    lastNow = now;
-    draw((now - t0) / 1000, dt);
-  });
+  const loop = ticker(
+    canvas,
+    MOTION_FRAME_MS,
+    (now) => {
+      const dt = (now - lastNow) / 1000;
+      lastNow = now;
+      draw((now - t0) / 1000, dt, false);
+    },
+    () => performance.now() < activeUntil || state.sceneBlend < 0.999 || pulse > 0.001,
+  );
 
   // Reduced motion: one settled frame, no timer and no animation frame.
   function start() {
     if (motion.matches) {
       loop.stop();
-      draw(0, 0);
+      draw(0, 0, true);
     } else {
       lastNow = performance.now();
-      draw((lastNow - t0) / 1000, 0);
+      draw((lastNow - t0) / 1000, 0, true);
       loop.start();
     }
   }
 
-  const redraw = () => {
+  const redraw = (forceFit = false) => {
     readPalette();
-    if (motion.matches) draw(0, 0);
-    else draw((performance.now() - t0) / 1000, 0);
+    if (motion.matches) draw(0, 0, forceFit);
+    else draw((performance.now() - t0) / 1000, 0, forceFit);
   };
 
   const onPointerMove = (e) => {
-    const box = canvas.getBoundingClientRect();
-    if (!box.width || !box.height) return;
-    targetPx = clamp(((e.clientX - (box.left + box.width / 2)) / (box.width * 0.6)), -1, 1);
-    targetPy = clamp(((e.clientY - (box.top + box.height / 2)) / (box.height * 0.6)), -1, 1);
+    surface.syncRect();
+    const bw = surface.boxWidth;
+    const bh = surface.boxHeight;
+    if (!bw || !bh) return;
+    targetPx = clamp((e.clientX - (surface.left + bw / 2)) / (bw * 0.6), -1, 1);
+    targetPy = clamp((e.clientY - (surface.top + bh / 2)) / (bh * 0.6), -1, 1);
+    activeUntil = performance.now() + 1200;
   };
   const onPointerLeave = () => {
     targetPx = 0;
     targetPy = 0;
+    activeUntil = performance.now() + 1200;
   };
-  const onDarkChange = () => redraw();
-  const onResize = () => redraw();
+  const onDarkChange = () => redraw(false);
 
   dark.addEventListener('change', onDarkChange);
   motion.addEventListener('change', start);
-  addEventListener('resize', onResize);
   if (state.trackPointer) {
     root.addEventListener('pointermove', onPointerMove);
     root.addEventListener('pointerleave', onPointerLeave);
@@ -1516,19 +1943,19 @@ export function mountDotArtScene(canvas, initial = {}) {
       if (patch.sleepPolicy) state.sleepPolicy = patch.sleepPolicy;
       if (typeof patch.cleanUrls === 'boolean') state.cleanUrls = patch.cleanUrls;
       if (patch.agentState) state.agentState = patch.agentState;
-      redraw();
+      redraw(false);
     },
     triggerPulse() {
       pulse = 1;
       pulseHead = 0;
-      if (motion.matches) draw(0, 0);
+      if (motion.matches) draw(0, 0, false);
     },
     redraw,
     destroy() {
       loop.stop();
+      surface.destroy();
       dark.removeEventListener('change', onDarkChange);
       motion.removeEventListener('change', start);
-      removeEventListener('resize', onResize);
       if (state.trackPointer) {
         root.removeEventListener('pointermove', onPointerMove);
         root.removeEventListener('pointerleave', onPointerLeave);
@@ -1547,7 +1974,9 @@ export function mountDotArtScene(canvas, initial = {}) {
 // (round or square); `mark` also honours `pattern` and `density`.
 //
 // Options: { motion: 'gentle' | 'still', pattern, shape, density, ink,
-// alpha (0..1), calm (quiet ellipse behind a centred input), t (seconds) }.
+// alpha (0..1), calm (quiet ellipse behind a centred input), t (seconds),
+// imageGrid (what 'custom-image' draws), rest (startLoop: seconds of motion
+// after the last pointer movement) }.
 // ---------------------------------------------------------------------------
 
 // Every artwork, in the order the Theme page shows them.
@@ -1568,28 +1997,54 @@ export const ART_CATALOG = Object.freeze(
     ['horizon', 'Horizon'],
     ['lissajous', 'Lissajous'],
     ['spiral', 'Spiral'],
+    ['aurora', 'Aurora'],
+    ['caustics', 'Caustics'],
+    ['eclipse', 'Eclipse'],
+    ['pendulum', 'Pendulum'],
+    ['vortex', 'Vortex'],
+    ['flock', 'Flock'],
+    ['quasicrystal', 'Quasicrystal'],
+    ['rings', 'Rings'],
+    ['turing', 'Turing'],
+    ['rain', 'Rain'],
     ['none', 'Minimal'],
   ].map(([id, label]) => Object.freeze({ id, label })),
 );
 export const ART_STYLES = Object.freeze(ART_CATALOG.map((a) => a.id));
-// What a full-bleed backdrop is drawn with: faint, and quiet behind the input.
-export const ART_BACKDROP = Object.freeze({ calm: true, alpha: 0.34 });
+// What a full-bleed backdrop is drawn with: faint, quiet behind the input,
+// and capped at DPR 2 so 4K panels stay well inside the 120Hz frame budget.
+export const ART_BACKDROP = Object.freeze({ calm: true, alpha: 0.34, maxDpr: 2 });
 const FIELD_FRAME_MS = 40;
 
-const readInkVar = () =>
-  parseHex(getComputedStyle(document.documentElement).getPropertyValue('--ink')) || '#000000';
+const readInkVar = (el = document.documentElement) =>
+  parseHex(getComputedStyle(el || document.documentElement).getPropertyValue('--ink')) ||
+  parseHex(getComputedStyle(document.documentElement).getPropertyValue('--ink')) ||
+  '#000000';
 
 // A factor in [0.06, 1]: low inside an ellipse at the centre, 1 outside it.
+// Uses squared-distance fast paths so ~80% of dots avoid Math.sqrt, and caches
+// the closure per (w, h) to eliminate per-frame allocations.
+let _calmW = -1;
+let _calmH = -1;
+let _calmFn = null;
 function calmer(w, h) {
-  const rx = Math.min(w * 0.36, 380);
-  const ry = Math.min(h * 0.24, 170);
-  const cx = w / 2;
-  const cy = h / 2;
-  return (x, y) => {
-    const dx = (x - cx) / rx;
-    const dy = (y - cy) / ry;
-    return 0.06 + 0.94 * smoothstep(0.55, 1.3, Math.sqrt(dx * dx + dy * dy));
+  if (w === _calmW && h === _calmH && _calmFn) return _calmFn;
+  const invRx = 1 / Math.min(w * 0.36, 380);
+  const invRy = 1 / Math.min(h * 0.24, 170);
+  const cx = w * 0.5;
+  const cy = h * 0.5;
+  _calmW = w;
+  _calmH = h;
+  _calmFn = (x, y) => {
+    const dx = (x - cx) * invRx;
+    const dy = (y - cy) * invRy;
+    const d2 = dx * dx + dy * dy;
+    if (d2 >= 1.69) return 1;
+    if (d2 <= 0.3025) return 0.06;
+    const u = (Math.sqrt(d2) - 0.55) * (1 / 0.75);
+    return 0.06 + 0.94 * u * u * (3 - 2 * u);
   };
+  return _calmFn;
 }
 const ONE = () => 1;
 
@@ -1603,6 +2058,8 @@ const HILLS = [
   [-1.05, 0.55, 0.38, 0.64],
 ];
 const TOPO_LEVELS = 7;
+const TOPO_AMPS = new Float32Array(HILLS.length);
+const _ringVis = new Float64Array(8);
 
 function drawTopo(ctx, w, h, t, o, calm) {
   const base = Math.min(w, h);
@@ -1613,7 +2070,9 @@ function drawTopo(ctx, w, h, t, o, calm) {
   const square = o.shape === 'square';
   const cx = w / 2;
   const cy = h / 2;
-  const amps = HILLS.map((hill, k) => hill[3] * (1 + 0.07 * Math.sin(t * 0.32 + k * 1.7)));
+  for (let k = 0; k < HILLS.length; k++) {
+    TOPO_AMPS[k] = HILLS[k][3] * (1 + 0.07 * Math.sin(t * 0.32 + k * 1.7));
+  }
   for (let j = 0, y = g / 2; y < h + g; j++, y += rise) {
     for (let x = (j & 1 ? g / 2 : 0) + g / 4; x < w + g; x += g) {
       const u = (x - cx) / base;
@@ -1626,14 +2085,14 @@ function drawTopo(ctx, w, h, t, o, calm) {
         const dx = u - hill[0];
         const dy = v - hill[1];
         const s2 = hill[2] * hill[2];
-        const e = amps[k] * Math.exp(-(dx * dx + dy * dy) / (2 * s2));
+        const e = TOPO_AMPS[k] * Math.exp(-(dx * dx + dy * dy) / (2 * s2));
         f += e;
         fx -= (e * dx) / s2;
         fy -= (e * dy) / s2;
       }
       const level = f * TOPO_LEVELS;
       const frac = level - Math.floor(level);
-      const dist = ((Math.min(frac, 1 - frac) / TOPO_LEVELS) / (Math.hypot(fx, fy) || 1e-3)) * base;
+      const dist = ((Math.min(frac, 1 - frac) / TOPO_LEVELS) / (Math.sqrt(fx * fx + fy * fy) || 1e-3)) * base;
       if (dist >= hw) continue;
       const index = ((Math.round(level) % 4) + 4) % 4 === 0;
       const r = rmax * (index ? 1.3 : 1) * (1 - (dist / hw) * 0.55) * calm(x, y);
@@ -1646,11 +2105,12 @@ function drawOrbital2d(ctx, w, h, t, o, calm) {
   const base = Math.min(w, h);
   const cx = w / 2;
   const cy = h / 2;
-  const pitch = clamp(base / 46, 3, 11);
+  const pitch = Math.max(clamp(base / 46, 3, 11), w * h > 2000000 ? Math.sqrt((w * h) / 18000) : 0);
   const rmax = pitch * 0.34;
+  const pad = rmax * 2.4 + 2;
   const square = o.shape === 'square';
-  const reach = Math.hypot(w, h) / 2 + pitch;
-  const gap = clamp(base * 0.075, 6, 56);
+  const reach = Math.sqrt(w * w + h * h) * 0.5 + pitch;
+  const gap = Math.max(clamp(base * 0.075, 6, 56), pitch * 2.1);
   let R = base * 0.15;
   for (let i = 0; R < reach; i++) {
     const dir = i & 1 ? -1 : 1;
@@ -1658,18 +2118,28 @@ function drawOrbital2d(ctx, w, h, t, o, calm) {
     const turn = (dir * t * 0.14) / (i + 1) + i * 0.9;
     const light = i * 0.7 + (dir * t * 0.09) / (i + 1);
     const n = Math.max(14, Math.round((TAU * R) / pitch));
-    for (let k = 0; k < n; k++) {
-      const a = (k / n) * TAU + turn;
-      const sheen = 0.5 + 0.5 * Math.cos(a - light);
-      const x = cx + Math.cos(a) * R;
-      const y = cy + Math.sin(a) * R;
-      addDot(ctx, x, y, rmax * (0.32 + 0.68 * sheen ** 1.6) * calm(x, y), square);
+    const visCount = visibleAngleRanges(cx, cy, R, w, h, pad, _ringVis);
+    for (let vi = 0; vi < visCount; vi += 2) {
+      const a0 = _ringVis[vi];
+      const a1 = _ringVis[vi + 1];
+      const kStart = Math.ceil(((a0 - turn) / TAU) * n);
+      const kEnd = a1 >= TAU ? Math.ceil(((a1 - turn) / TAU) * n) - 1 : Math.floor(((a1 - turn) / TAU) * n);
+      for (let k = kStart; k <= kEnd; k++) {
+        const a = (k / n) * TAU + turn;
+        const x = cx + Math.cos(a) * R;
+        const y = cy + Math.sin(a) * R;
+        if (x < -pad || x > w + pad || y < -pad || y > h + pad) continue;
+        const sheen = 0.5 + 0.5 * Math.cos(a - light);
+        addDot(ctx, x, y, rmax * (0.32 + 0.68 * sheen ** 1.6) * calm(x, y), square);
+      }
     }
     if (i % 2 === 0) {
       const a = light + Math.PI * 0.08;
       const x = cx + Math.cos(a) * R;
       const y = cy + Math.sin(a) * R;
-      addDot(ctx, x, y, rmax * 2.1 * calm(x, y), square);
+      if (x >= -pad && x <= w + pad && y >= -pad && y <= h + pad) {
+        addDot(ctx, x, y, rmax * 2.1 * calm(x, y), square);
+      }
     }
     R += gap * (1 + i * 0.05);
   }
@@ -1677,7 +2147,7 @@ function drawOrbital2d(ctx, w, h, t, o, calm) {
 
 function drawWaves(ctx, w, h, t, o, calm) {
   const base = Math.min(w, h);
-  const p = clamp(base / 42, 3.4, 13);
+  const p = Math.max(clamp(base / 42, 3.4, 13), w * h > 2000000 ? Math.sqrt((w * h) / 20000) : 0);
   const rmax = p * 0.4;
   const k = TAU / (base * 0.62);
   const square = o.shape === 'square';
@@ -1704,18 +2174,24 @@ function drawGrid(ctx, w, h, t, o, calm) {
   const step = 0.12;
   const q = 1 / (1 - step);
   const near = h * 0.56;
-  const far = Math.max(h * 0.03, 3);
   const rmax = clamp(base / 95, 1.2, 5);
+  const minGx = Math.max(0.6, w / 640);
+  const far = Math.max(h * 0.03, minGx / step, near * Math.pow(0.26 / rmax, 1 / 0.9));
   for (let i = 0, sy = near; sy > far; i++, sy /= q) {
     const gx = step * sy;
-    const cols = Math.ceil(w / 2 / gx) + 1;
     const rRow = rmax * (sy / near) ** 0.9;
+    const yFloor = horizon + sy;
+    const yCeil = horizon - sy;
+    const drawFloor = yFloor >= -rRow && yFloor <= h + rRow;
+    const drawCeil = yCeil >= -rRow && yCeil <= h + rRow && rRow * 0.55 >= 0.26;
+    if (!drawFloor && !drawCeil) continue;
+    const cols = Math.floor((w * 0.5 + rRow) / gx);
     for (let c = -cols; c <= cols; c++) {
       const x = cx + c * gx;
       const shimmer = 0.86 + 0.14 * Math.sin(c * 0.55 - i * 0.8 + t * 0.9);
       const r = rRow * shimmer;
-      addDot(ctx, x, horizon + sy, r * calm(x, horizon + sy), square);
-      addDot(ctx, x, horizon - sy, r * 0.55 * calm(x, horizon - sy), square);
+      if (drawFloor) addDot(ctx, x, yFloor, r * calm(x, yFloor), square);
+      if (drawCeil) addDot(ctx, x, yCeil, r * 0.55 * calm(x, yCeil), square);
     }
   }
 }
@@ -1732,8 +2208,13 @@ const frac = (v) => v - Math.floor(v);
 const wrapAngle = (a) => ((a % TAU) + TAU) % TAU;
 // 1 at a 1440 x 900 window, about 0.08 in a theme thumbnail.
 const sizeOf = (w, h) => Math.sqrt(w * h) / 1138;
-// A dot pitch in CSS px: `full` on a full window, never below `least`.
-const pitchOf = (w, h, full, least) => Math.max(least, full * Math.min(1.25, sizeOf(w, h)));
+// A dot pitch in CSS px: `full` on a full window, never below `least`,
+// gently adapting above 2M px so 4K viewports never overflow STIP_CAP.
+const pitchOf = (w, h, full, least) => {
+  const s = sizeOf(w, h);
+  const scale = s <= 1.25 ? s : 1.25 + (s - 1.25) * 0.75;
+  return Math.max(least, full * scale);
+};
 
 const TONES = 10;
 const STIP_CAP = 40000;
@@ -2045,6 +2526,56 @@ const CONST_SPOTS = new Float32Array(NAMED_STARS.length * 3); // x, y, line clea
 const AXIS_X = [1, 0, -1, 0]; // the four points of a sparkle
 const AXIS_Y = [0, 1, 0, -1];
 
+const constWrap = (v, n) => (v < 0 ? v + n : v >= n ? v - n : v);
+const constScint = (moving, t, ph, rate) =>
+  moving ? 0.65 * Math.sin(t * rate + ph) + 0.35 * Math.sin(t * rate * 2.31 + ph * 1.7) : 0;
+
+function constHalo(x, y, R, n, r, a, ph) {
+  for (let k = 0; k < n; k++) {
+    const b = (k / n) * TAU + ph;
+    stip(x + R * Math.cos(b), y + R * Math.sin(b), r, a);
+  }
+}
+
+function constStar(x, y, mag, i, s, small, moving, t) {
+  const tw = constScint(moving, t, TAU * hash2(i, 31), 0.55 + 1.5 * hash2(i, 47));
+  const pulse = 1 + 0.12 * tw;
+  const tone = 1 + 0.16 * tw;
+  if (mag < 1) {
+    const r = s * Math.min(3.8, 2.9 + 0.35 * (1 - mag)) * pulse;
+    stip(x, y, r, tone);
+    constHalo(x, y, r * 1.95, 8, 0.8 * s, 0.6 * tone, Math.PI / 8);
+    if (!small) constHalo(x, y, r * 2.9 + 2 * s, 12, 0.55 * s, 0.3 * tone, Math.PI / 12);
+    const n = small ? 2 : 4;
+    const step = 2.5 * s * (0.85 + 0.3 * tw);
+    for (let k = 0; k < 4; k++) {
+      for (let j = 1; j <= n; j++) {
+        const f = j / n;
+        const d = r * 1.25 + j * step;
+        stip(x + AXIS_X[k] * d, y + AXIS_Y[k] * d, s * (1.05 - 0.6 * f), (0.9 - 0.62 * f) * tone);
+      }
+    }
+    return r * 3.1 + 5 * s;
+  }
+  if (mag < 2.3) {
+    const r = s * (2.4 - 0.4 * (mag - 1)) * pulse;
+    stip(x, y, r, 0.95 * tone);
+    if (!small) {
+      const d = r * 1.3 + 2.2 * s * (0.85 + 0.3 * tw);
+      for (let k = 0; k < 4; k++) stip(x + AXIS_X[k] * d, y + AXIS_Y[k] * d, 0.6 * s, 0.42 * tone);
+    }
+    return r * 2.4 + 3 * s;
+  }
+  if (mag < 3.2) {
+    const r = s * (1.75 - 0.3 * (mag - 2.1)) * pulse;
+    stip(x, y, r, 0.86 * tone);
+    return r + 4 * s;
+  }
+  const r = s * Math.max(0.85, 1.35 - 0.2 * (mag - 3.2)) * pulse;
+  stip(x, y, r, 0.68 * tone);
+  return r + 3.5 * s;
+}
+
 function drawConstellation(ctx, w, h, t, o, calm, a0, gain) {
   const sky = constellationSky(w, h);
   const unit = figureUnits();
@@ -2067,10 +2598,6 @@ function drawConstellation(ctx, w, h, t, o, calm, a0, gain) {
     px = (5 * Math.sin(t * 0.031) + (pointed ? clamp(p[0], -1, 1) * 12 : 0)) * reach;
     py = (3.5 * Math.cos(t * 0.023) + (pointed ? clamp(p[1], -1, 1) * 8 : 0)) * reach;
   }
-  const wrap = (v, n) => (v < 0 ? v + n : v >= n ? v - n : v);
-  // Scintillation in [-1, 1]: two beats per star that never fall in step; 0 when still.
-  const scint = (ph, rate) =>
-    moving ? 0.65 * Math.sin(t * rate + ph) + 0.35 * Math.sin(t * rate * 2.31 + ph * 1.7) : 0;
 
   // Pinpricks, farthest first. Size and tone both breathe, so a twinkle
   // stays smooth across the tone steps.
@@ -2079,10 +2606,10 @@ function drawConstellation(ctx, w, h, t, o, calm, a0, gain) {
     const q = F[i + 2];
     const d = F[i + 5];
     const amp = 0.1 + 0.35 * q;
-    const tw = scint(F[i + 3], F[i + 4]);
+    const tw = constScint(moving, t, F[i + 3], F[i + 4]);
     stip(
-      wrap(F[i] - px * d, w),
-      wrap(F[i + 1] - py * d, h),
+      constWrap(F[i] - px * d, w),
+      constWrap(F[i + 1] - py * d, h),
       Math.max(0.32, s * (0.5 + 1.35 * q) * (1 + 0.25 * amp * tw)), // dims, never blinks out
       (0.18 + 0.62 * q) * (1 + amp * tw),
     );
@@ -2099,68 +2626,18 @@ function drawConstellation(ctx, w, h, t, o, calm, a0, gain) {
     let swell = 0.86 + 0.14 * Math.sin(U * 5.2 - t * 0.38) * Math.cos(U * 1.9 + t * 0.21);
     let r = s * (0.5 + 1.15 * q * q);
     if (moving && q > 0.72) {
-      const tw = scint(i * 0.37, 0.9 + q);
+      const tw = constScint(moving, t, i * 0.37, 0.9 + q);
       r *= 1 + 0.12 * tw;
       swell *= 1 + 0.2 * tw;
     }
     stip(B[i] - bx, B[i + 1] - by, r, (0.1 + 0.44 * B[i + 3]) * (0.62 + 0.38 * q) * swell);
   }
 
-  // A star by magnitude. First magnitude: a core, a tight halftone halo and a
-  // four-point sparkle that lengthens as the star flares. Second: a core with
-  // four short points. The rest: plain dots. Returns the clearance a figure
-  // line keeps from it.
-  const halo = (x, y, R, n, r, a, ph) => {
-    for (let k = 0; k < n; k++) {
-      const b = (k / n) * TAU + ph;
-      stip(x + R * Math.cos(b), y + R * Math.sin(b), r, a);
-    }
-  };
-  const star = (x, y, mag, i) => {
-    const tw = scint(TAU * hash2(i, 31), 0.55 + 1.5 * hash2(i, 47));
-    const pulse = 1 + 0.12 * tw;
-    const tone = 1 + 0.16 * tw;
-    if (mag < 1) {
-      const r = s * Math.min(3.8, 2.9 + 0.35 * (1 - mag)) * pulse;
-      stip(x, y, r, tone);
-      // The halo dots sit between the sparkle's points, never on them.
-      halo(x, y, r * 1.95, 8, 0.8 * s, 0.6 * tone, Math.PI / 8);
-      if (!small) halo(x, y, r * 2.9 + 2 * s, 12, 0.55 * s, 0.3 * tone, Math.PI / 12);
-      const n = small ? 2 : 4;
-      const step = 2.5 * s * (0.85 + 0.3 * tw);
-      for (let k = 0; k < 4; k++) {
-        for (let j = 1; j <= n; j++) {
-          const f = j / n;
-          const d = r * 1.25 + j * step;
-          stip(x + AXIS_X[k] * d, y + AXIS_Y[k] * d, s * (1.05 - 0.6 * f), (0.9 - 0.62 * f) * tone);
-        }
-      }
-      return r * 3.1 + 5 * s;
-    }
-    if (mag < 2.3) {
-      // Up to 2.3, so Orion's three belt stars and the W's brightest share a tier.
-      const r = s * (2.4 - 0.4 * (mag - 1)) * pulse;
-      stip(x, y, r, 0.95 * tone);
-      if (!small) {
-        const d = r * 1.3 + 2.2 * s * (0.85 + 0.3 * tw);
-        for (let k = 0; k < 4; k++) stip(x + AXIS_X[k] * d, y + AXIS_Y[k] * d, 0.6 * s, 0.42 * tone);
-      }
-      return r * 2.4 + 3 * s;
-    }
-    if (mag < 3.2) {
-      const r = s * (1.75 - 0.3 * (mag - 2.1)) * pulse;
-      stip(x, y, r, 0.86 * tone);
-      return r + 4 * s;
-    }
-    const r = s * Math.max(0.85, 1.35 - 0.2 * (mag - 3.2)) * pulse;
-    stip(x, y, r, 0.68 * tone);
-    return r + 3.5 * s;
-  };
-
   // The figures and beacons sit nearer than the band.
   const fx0 = px * 0.75;
   const fy0 = py * 0.75;
-  for (const [first, count, fx, fy, size, rot] of FIGURES) {
+  for (let fi = 0; fi < FIGURES.length; fi++) {
+    const [first, count, fx, fy, size, rot] = FIGURES[fi];
     const ax = fx * w - fx0;
     const ay = fy * h - fy0;
     const k = size * m;
@@ -2173,10 +2650,13 @@ function drawConstellation(ctx, w, h, t, o, calm, a0, gain) {
       const y = ay + k * (sn * u + c * v);
       CONST_SPOTS[i * 3] = x;
       CONST_SPOTS[i * 3 + 1] = y;
-      CONST_SPOTS[i * 3 + 2] = star(x, y, NAMED_STARS[i][2], i);
+      CONST_SPOTS[i * 3 + 2] = constStar(x, y, NAMED_STARS[i][2], i, s, small, moving, t);
     }
   }
-  BEACONS.forEach(([x, y, mag], i) => star(x * w - fx0, y * h - fy0, mag, 40 + i));
+  for (let i = 0; i < BEACONS.length; i++) {
+    const b = BEACONS[i];
+    constStar(b[0] * w - fx0, b[1] * h - fy0, b[2], 40 + i, s, small, moving, t);
+  }
 
   // The Pleiades' reflection haze: faint grains scattered about the cluster.
   {
@@ -2202,10 +2682,12 @@ function drawConstellation(ctx, w, h, t, o, calm, a0, gain) {
     const b = FIGURE_LINKS[i + 1] * 3;
     const x1 = CONST_SPOTS[a];
     const y1 = CONST_SPOTS[a + 1];
-    const len = Math.hypot(CONST_SPOTS[b] - x1, CONST_SPOTS[b + 1] - y1);
+    const dx = CONST_SPOTS[b] - x1;
+    const dy = CONST_SPOTS[b + 1] - y1;
+    const len = Math.sqrt(dx * dx + dy * dy);
     if (!(len > 1)) continue;
-    const ux = (CONST_SPOTS[b] - x1) / len;
-    const uy = (CONST_SPOTS[b + 1] - y1) / len;
+    const ux = dx / len;
+    const uy = dy / len;
     let n = 0;
     for (let d = CONST_SPOTS[a + 2]; d < len - CONST_SPOTS[b + 2]; d += step) {
       if (n++ % 5 < 3) stip(x1 + ux * d, y1 + uy * d, 0.55 * s, 0.24);
@@ -2274,36 +2756,47 @@ function drawDunes(ctx, w, h, t, o, calm, a0, gain) {
   const p = pitchOf(w, h, 10.5, 1.7);
   const hex = o.pattern !== 'matrix';
   const drift = t * 0.008;
-  const cs = 2; // crest sampling, px
+  const cs = Math.max(2, Math.round(p * 0.28)); // crest sampling, px
   const cols = Math.ceil(w / cs) + 3;
+  const maxCol = cols - 2;
+  const invCs = 1 / cs;
+  const invTwoCs = 0.5 / cs;
   if (DUNE_CREST.length < cols * 3) DUNE_CREST = new Float32Array(cols * 3);
   const C = DUNE_CREST;
+  const ridgeTop = [Infinity, Infinity, Infinity];
+  const ridgeBot = [-Infinity, -Infinity, -Infinity];
   for (let k = 0; k < 3; k++) {
     const [y0, amp, wl, ph] = DUNES[k];
+    const baseOff = k * cols;
+    const invSpan = TAU / (w * wl);
+    const driftK = drift * (k + 1);
+    let rTop = Infinity;
+    let rBot = -Infinity;
     for (let i = 0; i < cols; i++) {
-      const u = ((i * cs) / (w * wl)) * TAU + drift * (k + 1);
-      C[k * cols + i] = h * y0 - h * amp * Math.min(1.2, ridged(u, ph) / 1.1);
+      const u = i * cs * invSpan + driftK;
+      const cy = h * y0 - h * amp * Math.min(1.2, ridged(u, ph) / 1.1);
+      C[baseOff + i] = cy;
+      if (cy < rTop) rTop = cy;
+      if (cy > rBot) rBot = cy;
     }
+    ridgeTop[k] = rTop;
+    ridgeBot[k] = rBot;
   }
-  const col = (x) => clamp(Math.round(x / cs), 1, cols - 2);
-  const crestAt = (k, x) => C[k * cols + col(x)];
-  const slopeAt = (k, x) => {
-    const i = k * cols + col(x);
-    return (C[i + 1] - C[i - 1]) / (2 * cs);
-  };
-  const hidden = (k, x, y) => {
-    for (let m = k + 1; m < 3; m++) if (y >= crestAt(m, x)) return true;
-    return false;
-  };
 
   // Haze over the far ridge, thickest at the skyline.
   {
     const q = p * 0.6;
-    for (let j = 0, y = h * 0.2; y < h * 0.46; j++, y += q * 0.866) {
+    const invFadeH = 1 / (h * 0.05);
+    const yStart = Math.max(h * 0.2, ridgeTop[0] - h * 0.18);
+    const yEnd = Math.min(h * 0.46, ridgeBot[0]);
+    for (let j = 0, y = yStart; y < yEnd; j++, y += q * 0.866) {
       for (let i = 0, x = j & 1 ? q / 2 : 0; x < w; i++, x += q) {
-        const c0 = crestAt(0, x);
+        const hv = hash2(i, j);
+        if (hv > 0.5) continue;
+        const ci = clamp(Math.round(x * invCs), 1, maxCol);
+        const c0 = C[ci];
         if (y >= c0) continue;
-        if (hash2(i, j) > 0.5 * Math.exp(-(c0 - y) / (h * 0.05))) continue;
+        if (hv > 0.5 * Math.exp(-(c0 - y) * invFadeH)) continue;
         stip(x, y, q * 0.24, 0.3);
       }
     }
@@ -2313,30 +2806,34 @@ function drawDunes(ctx, w, h, t, o, calm, a0, gain) {
     const haze = DUNES[k][5];
     const q = p * DUNES[k][4];
     const rise = hex ? q * 0.866 : q;
-    let top = Infinity;
-    for (let i = 0; i < cols; i++) top = Math.min(top, C[k * cols + i]);
-    for (let j = 0, y = Math.max(0, top); y < h + q; j++, y += rise) {
+    const kOff = k * cols;
+    const yStop = k < 2 ? Math.min(h + q, ridgeBot[k + 1]) : h + q;
+    for (let j = 0, y = Math.max(0, ridgeTop[k]); y < yStop; j++, y += rise) {
       for (let x = hex && j & 1 ? q / 2 : 0; x < w + q; x += q) {
-        const c = crestAt(k, x);
-        if (y < c || hidden(k, x, y)) continue;
-        const below = k < 2 ? Math.min(crestAt(k + 1, x), h) : h;
+        const ci = clamp(Math.round(x * invCs), 1, maxCol);
+        const c = C[kOff + ci];
+        if (y < c) continue;
+        if (k < 2 && y >= C[cols + ci]) continue;
+        if (k < 1 && y >= C[cols * 2 + ci]) continue;
+        const below = k < 2 ? Math.min(C[(k + 1) * cols + ci], h) : h;
         const depth = clamp((y - c) / Math.max(q, below - c), 0, 1);
-        // The face's turn toward the sun, read from the crest a little upwind,
-        // so the line between sun and shade leans down the slope.
-        const lit = smoothstep(-0.1, 0.12, slopeAt(k, x + (y - c) * 0.8));
-        // Windward faces take full dots that ease toward the trough; slip faces
-        // keep only a fine stipple.
+        const sCi = kOff + clamp(Math.round((x + (y - c) * 0.8) * invCs), 1, maxCol);
+        const slope = (C[sCi + 1] - C[sCi - 1]) * invTwoCs;
+        const lit = smoothstep(-0.1, 0.12, slope);
         let light = lerp(0.08 + 0.1 * (1 - depth), 0.96 - 0.42 * depth, lit);
-        // Wind ripples: shaded grooves parallel to the crest on the lit faces.
-        const rp = frac((y - c) / (q * 3.2) + 0.22 * Math.sin(x / (q * 9) + k * 1.7) - t * 0.04);
-        if (rp < 0.22) light *= 1 - 0.5 * lit;
+        if (lit > 0.02) {
+          const rp = frac((y - c) / (q * 3.2) + 0.22 * Math.sin(x / (q * 9) + k * 1.7) - t * 0.04);
+          if (rp < 0.22) light *= 1 - 0.5 * lit;
+        }
         stip(x, y, q * 0.5 * Math.sqrt(light), (0.42 + 0.58 * light) * haze);
       }
     }
     // The crest: a crisp edge of light along each ridge.
     for (let x = 0; x < w; x += q * 0.55) {
-      const c = crestAt(k, x);
-      if (!hidden(k, x, c)) stip(x, c, q * 0.3, haze);
+      const ci = clamp(Math.round(x * invCs), 1, maxCol);
+      const c = C[kOff + ci];
+      if ((k < 1 && c >= C[cols * 2 + ci]) || (k < 2 && c >= C[cols + ci])) continue;
+      stip(x, c, q * 0.3, haze);
     }
   }
   stipFlush(ctx, a0, o.shape === 'square', gain);
@@ -2359,6 +2856,7 @@ const HELIX_L = norm(-0.5, -0.72, -0.48); // toward the light: up, left, in fron
 function drawHelix(ctx, w, h, t, o, calm, a0, gain) {
   stipBegin(w, h, calm);
   const S = Math.min(w, h) / 900;
+  const smallFloor = S < 0.28 ? 0.32 : 0;
   const [Dx, Dy, Dz] = HELIX_D;
   const [ax1, ay1, az1] = HELIX_N1;
   const [ax2, ay2, az2] = HELIX_N2;
@@ -2367,19 +2865,9 @@ function drawHelix(ctx, w, h, t, o, calm, a0, gain) {
   const phase = t * 0.22;
   const S0 = -1500;
   const S1 = 1800;
-  let px = 0;
-  let py = 0;
-  let pk = 0;
-  let fog = 0;
-  // Pinhole camera at the origin looking down +z; the focal depth is 1000.
-  const put = (x, y, z) => {
-    if (z < 160) return false;
-    pk = (S * 1000) / z;
-    px = w / 2 + x * pk;
-    py = h / 2 + y * pk;
-    fog = clamp((z - 380) / 1320, 0, 1);
-    return true;
-  };
+  const hw = w * 0.5;
+  const hh = h * 0.5;
+  const focal = S * 1000;
 
   // Backbones: each strand a ribbon three dots wide, lit by its outward normal.
   // The inside of the far turn shows through, dimmer.
@@ -2402,9 +2890,18 @@ function drawHelix(ctx, w, h, t, o, calm, a0, gain) {
       const shade = facing > 0 ? 0.2 + 0.8 * Math.max(0, lam) : 0.1 + 0.42 * Math.max(0, -lam);
       const back = facing > 0 ? 1 : 0.55;
       for (let v = -1; v <= 1; v++) {
-        if (!put(bx + v * 7 * Dx, by + v * 7 * Dy, bz + v * 7 * Dz)) continue;
+        const z = bz + v * 7 * Dz;
+        if (z < 160) continue;
+        const pk = focal / z;
+        const fog = clamp((z - 380) / 1320, 0, 1);
+        const rk = Math.max(pk, smallFloor * (1 - 0.3 * fog));
         const edge = v === 0 ? 1 : 0.78;
-        stip(px, py, pk * (0.7 + 1.9 * shade) * edge, (0.3 + 0.7 * shade) * (1 - 0.62 * fog) * back);
+        stip(
+          hw + (bx + v * 7 * Dx) * pk,
+          hh + (by + v * 7 * Dy) * pk,
+          rk * (0.7 + 1.9 * shade) * edge,
+          (0.3 + 0.7 * shade) * (1 - 0.62 * fog) * back,
+        );
       }
     }
   }
@@ -2428,8 +2925,16 @@ function drawHelix(ctx, w, h, t, o, calm, a0, gain) {
     const Bz = cz + HELIX_R * (c2 * az1 + s2 * az2);
     for (let q = 0.14; q < 0.88; q += 0.068) {
       if (Math.abs(q - 0.5) < 0.05) continue;
-      if (!put(Ax + (Bx - Ax) * q, Ay + (By - Ay) * q, Az + (Bz - Az) * q)) continue;
-      stip(px, py, pk * 0.55, 0.5 * (1 - 0.6 * fog));
+      const z = Az + (Bz - Az) * q;
+      if (z < 160) continue;
+      const pk = focal / z;
+      const fog = clamp((z - 380) / 1320, 0, 1);
+      stip(
+        hw + (Ax + (Bx - Ax) * q) * pk,
+        hh + (Ay + (By - Ay) * q) * pk,
+        Math.max(smallFloor ? 0.31 : 0, pk * 0.55),
+        0.5 * (1 - 0.6 * fog),
+      );
     }
   }
 
@@ -2440,15 +2945,16 @@ function drawHelix(ctx, w, h, t, o, calm, a0, gain) {
       const th = vk * s - phase * 0.5 + (st * TAU) / 3;
       const c = Math.cos(th) * HELIX_R * 2.25;
       const sn = Math.sin(th) * HELIX_R * 2.25;
-      if (
-        !put(
-          30 + s * Dx + c * ax1 + sn * ax2,
-          40 + s * Dy + c * ay1 + sn * ay2,
-          1000 + s * Dz + c * az1 + sn * az2,
-        )
-      )
-        continue;
-      stip(px, py, Math.max(0.45, pk * 0.5), 0.22 * (1 - 0.5 * fog));
+      const z = 1000 + s * Dz + c * az1 + sn * az2;
+      if (z < 160) continue;
+      const pk = focal / z;
+      const fog = clamp((z - 380) / 1320, 0, 1);
+      stip(
+        hw + (30 + s * Dx + c * ax1 + sn * ax2) * pk,
+        hh + (40 + s * Dy + c * ay1 + sn * ay2) * pk,
+        Math.max(0.45, pk * 0.5),
+        0.22 * (1 - 0.5 * fog),
+      );
     }
   }
   stipFlush(ctx, a0, o.shape === 'square', gain);
@@ -2483,17 +2989,30 @@ function drawMoire(ctx, w, h, t, o, calm, a0, gain) {
   const ph1 = -t * 0.5;
   const ph2 = t * 0.38;
   const ph3 = t * 0.16;
-  const aperture = Math.hypot(w, h) * 0.5;
+  const aperture = Math.sqrt(w * w + h * h) * 0.5;
+  const invAperture = 1 / aperture;
+  const apCut2 = (1.02 * aperture) * (1.02 * aperture);
   for (let j = 0, y = p / 2; y < h + p; j++, y += rise) {
+    const dyA = y - ay;
+    const dyB = y - by;
+    const dyC = y - cy;
+    const dyA2 = dyA * dyA;
+    const dyB2 = dyB * dyB;
+    const dyC2 = dyC * dyC;
     for (let x = hex && j & 1 ? p : p / 2; x < w + p; x += p) {
-      const a = 0.5 + 0.5 * Math.cos(k1 * Math.hypot(x - ax, y - ay) + ph1);
-      const b = 0.5 + 0.5 * Math.cos(k2 * Math.hypot(x - bx, y - by) + ph2);
+      const dxC = x - cx;
+      const dC2 = dxC * dxC + dyC2;
+      if (dC2 >= apCut2) continue;
+      const dxA = x - ax;
+      const dxB = x - bx;
+      const a = 0.5 + 0.5 * Math.cos(k1 * Math.sqrt(dxA * dxA + dyA2) + ph1);
+      const b = 0.5 + 0.5 * Math.cos(k2 * Math.sqrt(dxB * dxB + dyB2) + ph2);
       const g = 0.5 + 0.5 * Math.cos(gx * x + gy * y + ph3);
       // Where crests of both lattices coincide the dots swell; the grating
       // carves a slower third beat through them.
       let v = smoothstep(0.1, 0.8, a * b * (0.7 + 0.3 * g));
       // A round aperture: the field thins toward the corners.
-      v *= 1 - smoothstep(0.72, 1.02, Math.hypot(x - cx, y - cy) / aperture);
+      v *= 1 - smoothstep(0.72, 1.02, Math.sqrt(dC2) * invAperture);
       if (v < 0.02) continue;
       stip(x, y, rmax * Math.sqrt(v), 0.32 + 0.68 * v);
     }
@@ -2596,164 +3115,191 @@ function prismPath() {
   return PRISM_PATH;
 }
 
-function drawPrism(ctx, w, h, t, o, calm, a0, gain) {
-  stipBegin(w, h, calm);
-  const base = Math.min(w, h);
-  const p = pitchOf(w, h, 6.6, 1.5);
-  const hex = o.pattern !== 'matrix';
-  const u = base * 0.15;
-  const ox = w * 0.7;
-  const oy = h * 0.72;
-  const C30 = Math.cos(Math.PI / 6);
-  const SX = (X, Z) => ox + (X - Z) * C30 * u;
-  const SY = (X, Y, Z) => oy + ((X + Z) * 0.5 - Y) * u;
-  const [Lx, Ly, Lz] = PRISM_L;
-  const V = PRISM_V;
-  const HU = PRISM_H * u;
+function prismStatic(w, h, p, hex) {
+  return cachedArt(`prism:${w}:${h}:${p}:${hex}`, () => {
+    const base = Math.min(w, h);
+    const u = base * 0.15;
+    const ox = w * 0.7;
+    const oy = h * 0.72;
+    const C30 = Math.cos(Math.PI / 6);
+    const SX = (X, Z) => ox + (X - Z) * C30 * u;
+    const SY = (X, Y, Z) => oy + ((X + Z) * 0.5 - Y) * u;
+    const [Lx, Ly, Lz] = PRISM_L;
+    const V = PRISM_V;
+    const HU = PRISM_H * u;
 
-  // The faces the viewer sees: two sides (parallelograms) and the top.
-  const sides = [];
-  for (let i = 0; i < 3; i++) {
-    const [nx, nz] = prismNormal(i);
-    if (nx + nz <= 0) continue;
-    const a = V[i];
-    const b = V[(i + 1) % 3];
-    const x0 = SX(a[0], a[1]);
-    const y0 = SY(a[0], 0, a[1]);
-    sides.push([x0, y0, SX(b[0], b[1]) - x0, SY(b[0], 0, b[1]) - y0, 0.06 + 0.8 * Math.max(0, nx * Lx + nz * Lz)]);
-  }
-  const top = V.map(([x, z]) => [SX(x, z), SY(x, PRISM_H, z)]);
-  const inTop = (x, y) => {
-    let sign = 0;
+    const sides = [];
     for (let i = 0; i < 3; i++) {
-      const [x1, y1] = top[i];
-      const [x2, y2] = top[(i + 1) % 3];
-      const c = (x2 - x1) * (y - y1) - (y2 - y1) * (x - x1);
-      if (c === 0) continue;
-      if (sign === 0) sign = Math.sign(c);
-      else if (Math.sign(c) !== sign) return false;
+      const [nx, nz] = prismNormal(i);
+      if (nx + nz <= 0) continue;
+      const a = V[i];
+      const b = V[(i + 1) % 3];
+      const x0 = SX(a[0], a[1]);
+      const y0 = SY(a[0], 0, a[1]);
+      sides.push([x0, y0, SX(b[0], b[1]) - x0, SY(b[0], 0, b[1]) - y0, 0.06 + 0.8 * Math.max(0, nx * Lx + nz * Lz)]);
     }
-    return true;
-  };
-  // Side face coordinates: s along the floor edge, v up the face, both 0..1.
-  let fs = 0;
-  let fv = 0;
-  const onSide = (f, x, y) => {
-    fs = (x - f[0]) / f[2];
-    fv = -(y - f[1] - fs * f[3]) / HU;
-    return fs >= 0 && fs <= 1 && fv >= 0 && fv <= 1;
-  };
-  const onPrism = (x, y) => inTop(x, y) || sides.some((f) => onSide(f, x, y));
+    const top = V.map(([x, z]) => [SX(x, z), SY(x, PRISM_H, z)]);
+    const inTop = (x, y) => {
+      let sign = 0;
+      for (let i = 0; i < 3; i++) {
+        const [x1, y1] = top[i];
+        const [x2, y2] = top[(i + 1) % 3];
+        const c = (x2 - x1) * (y - y1) - (y2 - y1) * (x - x1);
+        if (c === 0) continue;
+        if (sign === 0) sign = Math.sign(c);
+        else if (Math.sign(c) !== sign) return false;
+      }
+      return true;
+    };
+    let fs = 0;
+    let fv = 0;
+    const onSide = (f, x, y) => {
+      fs = (x - f[0]) / f[2];
+      fv = -(y - f[1] - fs * f[3]) / HU;
+      return fs >= 0 && fs <= 1 && fv >= 0 && fv <= 1;
+    };
+    const onPrism = (x, y) => inTop(x, y) || sides.some((f) => onSide(f, x, y));
 
-  // The floor: an isometric lattice fading out round the prism, with the
-  // prism's shadow cast along the light as a crisp patch of small dots.
-  const shadow = [];
-  for (const [x, z] of V) {
-    shadow.push([x, z], [x - (Lx / Ly) * PRISM_H, z - (Lz / Ly) * PRISM_H]);
-  }
-  const hull = convexHull(shadow);
-  const inHull = (x, z) => {
-    for (let i = 0; i < hull.length; i++) {
-      const [x1, z1] = hull[i];
-      const [x2, z2] = hull[(i + 1) % hull.length];
-      if ((x2 - x1) * (z - z1) - (z2 - z1) * (x - x1) < 0) return false;
-    }
-    return true;
-  };
-  const pf = p * 1.5;
-  const g = pf / u;
-  const RF = 2.3;
-  const nF = Math.ceil(RF / g);
-  for (let i = -nF; i <= nF; i++) {
-    for (let j = -nF; j <= nF; j++) {
-      const X = i * g;
-      const Z = j * g;
-      const d = Math.hypot(X, Z);
-      if (d > RF) continue;
-      const x = SX(X, Z);
-      const y = SY(X, 0, Z);
-      if (onPrism(x, y)) continue;
-      let fl = 0.46 * (1 - smoothstep(RF * 0.4, RF, d));
-      if (inHull(X, Z)) fl *= 0.18;
-      stip(x, y, pf * 0.5 * Math.sqrt(fl), 0.3 + 0.6 * fl);
-    }
-  }
+    const staticDots = [];
+    const sideDots = [];
 
-  // The glass: halftone faces, lighter toward the top, a glint crossing slowly.
-  const glint = frac(0.12 + t * 0.018) * 1.8 - 0.4;
-  let x0 = Infinity;
-  let x1 = -Infinity;
-  let y0 = Infinity;
-  let y1 = -Infinity;
-  for (const [X, Z] of V) {
-    x0 = Math.min(x0, SX(X, Z));
-    x1 = Math.max(x1, SX(X, Z));
-    y0 = Math.min(y0, SY(X, PRISM_H, Z));
-    y1 = Math.max(y1, SY(X, 0, Z));
-  }
-  const rise = hex ? p * 0.866 : p;
-  for (let j = 0, y = y0; y <= y1; j++, y += rise) {
-    for (let x = x0 + (hex && j & 1 ? p / 2 : 0); x <= x1; x += p) {
-      let light = -1;
-      if (inTop(x, y)) {
-        light = 0.82 + 0.1 * Math.sin((x - x0) / (x1 - x0 || 1) * Math.PI);
-      } else {
-        for (const f of sides) {
-          if (!onSide(f, x, y)) continue;
-          const sheen = 0.5 * Math.exp(-(((fs + fv * 0.3 - glint) / 0.06) ** 2));
-          light = Math.min(1, f[4] * (0.72 + 0.28 * fv) + sheen * (0.4 + f[4]));
-          break;
+    const shadow = [];
+    for (const [x, z] of V) {
+      shadow.push([x, z], [x - (Lx / Ly) * PRISM_H, z - (Lz / Ly) * PRISM_H]);
+    }
+    const hull = convexHull(shadow);
+    const inHull = (x, z) => {
+      for (let i = 0; i < hull.length; i++) {
+        const [x1, z1] = hull[i];
+        const [x2, z2] = hull[(i + 1) % hull.length];
+        if ((x2 - x1) * (z - z1) - (z2 - z1) * (x - x1) < 0) return false;
+      }
+      return true;
+    };
+    const pf = p * 1.5;
+    const g = pf / u;
+    const RF = 2.3;
+    const nF = Math.ceil(RF / g);
+    for (let i = -nF; i <= nF; i++) {
+      for (let j = -nF; j <= nF; j++) {
+        const X = i * g;
+        const Z = j * g;
+        const d = Math.hypot(X, Z);
+        if (d > RF) continue;
+        const x = SX(X, Z);
+        const y = SY(X, 0, Z);
+        if (onPrism(x, y)) continue;
+        let fl = 0.46 * (1 - smoothstep(RF * 0.4, RF, d));
+        if (inHull(X, Z)) fl *= 0.18;
+        staticDots.push(x, y, pf * 0.5 * Math.sqrt(fl), 0.3 + 0.6 * fl);
+      }
+    }
+
+    let x0 = Infinity;
+    let x1 = -Infinity;
+    let y0 = Infinity;
+    let y1 = -Infinity;
+    for (const [X, Z] of V) {
+      x0 = Math.min(x0, SX(X, Z));
+      x1 = Math.max(x1, SX(X, Z));
+      y0 = Math.min(y0, SY(X, PRISM_H, Z));
+      y1 = Math.max(y1, SY(X, 0, Z));
+    }
+    const rise = hex ? p * 0.866 : p;
+    for (let j = 0, y = y0; y <= y1; j++, y += rise) {
+      for (let x = x0 + (hex && j & 1 ? p / 2 : 0); x <= x1; x += p) {
+        if (inTop(x, y)) {
+          const light = 0.82 + 0.1 * Math.sin(((x - x0) / (x1 - x0 || 1)) * Math.PI);
+          staticDots.push(x, y, p * 0.5 * Math.sqrt(light), 0.4 + 0.6 * light);
+        } else {
+          for (const f of sides) {
+            if (!onSide(f, x, y)) continue;
+            sideDots.push(x, y, fs + fv * 0.3, f[4] * (0.72 + 0.28 * fv), 0.4 + f[4]);
+            break;
+          }
         }
       }
-      if (light < 0) continue;
-      stip(x, y, p * 0.5 * Math.sqrt(light), 0.4 + 0.6 * light);
     }
-  }
 
-  // Edges, crisp: the top triangle, the sides' floor edges and the near uprights.
-  const edge = (xa, ya, xb, yb, a) => {
-    const len = Math.hypot(xb - xa, yb - ya);
-    const n = Math.max(1, Math.round(len / (p * 0.5)));
-    for (let i = 0; i <= n; i++) stip(xa + ((xb - xa) * i) / n, ya + ((yb - ya) * i) / n, p * 0.3, a);
-  };
-  for (let i = 0; i < 3; i++) edge(...top[i], ...top[(i + 1) % 3], 1);
-  const uprights = new Set();
-  for (let i = 0; i < 3; i++) {
-    const [nx, nz] = prismNormal(i);
-    if (nx + nz <= 0) continue;
-    const a = V[i];
-    const b = V[(i + 1) % 3];
-    edge(SX(a[0], a[1]), SY(a[0], 0, a[1]), SX(b[0], b[1]), SY(b[0], 0, b[1]), 0.7);
-    uprights.add(i).add((i + 1) % 3);
-  }
-  for (const i of uprights) {
-    const [X, Z] = V[i];
-    edge(SX(X, Z), SY(X, 0, Z), SX(X, Z), SY(X, PRISM_H, Z), 0.95);
-  }
-
-  // The beam: three coherent rows in, a faint path through the glass, then a
-  // fan of seven bands, red sparse and broad to violet fine and close.
-  const path = prismPath();
-  const run = (xa, za, xb, zb, yOff, gap, r, a, fade) => {
-    const sxa = SX(xa, za);
-    const sya = SY(xa, PRISM_BEAM_Y + yOff, za);
-    const dx = SX(xb, zb) - sxa;
-    const dy = SY(xb, PRISM_BEAM_Y + yOff, zb) - sya;
-    const len = Math.hypot(dx, dy);
-    const shift = (t * 14) % gap;
-    for (let d = shift; d < len; d += gap) {
-      const k = fade ? Math.exp(-d / fade) : 1;
-      stip(sxa + (dx * d) / len, sya + (dy * d) / len, r * (0.6 + 0.4 * k), a * k);
+    const edge = (xa, ya, xb, yb, a) => {
+      const len = Math.hypot(xb - xa, yb - ya);
+      const n = Math.max(1, Math.round(len / (p * 0.5)));
+      for (let i = 0; i <= n; i++) staticDots.push(xa + ((xb - xa) * i) / n, ya + ((yb - ya) * i) / n, p * 0.3, a);
+    };
+    for (let i = 0; i < 3; i++) edge(...top[i], ...top[(i + 1) % 3], 1);
+    const uprights = new Set();
+    for (let i = 0; i < 3; i++) {
+      const [nx, nz] = prismNormal(i);
+      if (nx + nz <= 0) continue;
+      const a = V[i];
+      const b = V[(i + 1) % 3];
+      edge(SX(a[0], a[1]), SY(a[0], 0, a[1]), SX(b[0], b[1]), SY(b[0], 0, b[1]), 0.7);
+      uprights.add(i).add((i + 1) % 3);
     }
-  };
-  for (const yOff of [-0.05, 0, 0.05]) {
-    run(path.ox, path.oz, path.inX, path.inZ, yOff, p * 0.62, p * 0.3, yOff ? 0.7 : 0.95, 0);
-  }
-  path.bands.forEach(([ex, ez, dx, dz], b) => {
-    const v = path.bands.length - 1 - b; // 0 for violet, the most bent
-    run(path.inX, path.inZ, ex, ez, 0, p * 0.7, p * 0.24, 0.45, 0);
-    run(ex, ez, ex + dx * 16, ez + dz * 16, 0, p * (0.55 + 0.14 * v), p * (0.2 + 0.035 * v), 0.95, u * 6);
+    for (const i of uprights) {
+      const [X, Z] = V[i];
+      edge(SX(X, Z), SY(X, 0, Z), SX(X, Z), SY(X, PRISM_H, Z), 0.95);
+    }
+
+    const path = prismPath();
+    const beams = [];
+    const addBeam = (xa, za, xb, zb, yOff, gap, r, a, fade) => {
+      const sxa = SX(xa, za);
+      const sya = SY(xa, PRISM_BEAM_Y + yOff, za);
+      const dx = SX(xb, zb) - sxa;
+      const dy = SY(xb, PRISM_BEAM_Y + yOff, zb) - sya;
+      const len = Math.hypot(dx, dy);
+      if (len > 0) beams.push(sxa, sya, dx / len, dy / len, len, gap, r, a, fade);
+    };
+    for (const yOff of [-0.05, 0, 0.05]) {
+      addBeam(path.ox, path.oz, path.inX, path.inZ, yOff, p * 0.62, p * 0.3, yOff ? 0.7 : 0.95, 0);
+    }
+    path.bands.forEach(([ex, ez, dx, dz], b) => {
+      const v = path.bands.length - 1 - b;
+      addBeam(path.inX, path.inZ, ex, ez, 0, p * 0.7, p * 0.24, 0.45, 0);
+      addBeam(ex, ez, ex + dx * 16, ez + dz * 16, 0, p * (0.55 + 0.14 * v), p * (0.2 + 0.035 * v), 0.95, u * 6);
+    });
+
+    return {
+      staticDots: Float32Array.from(staticDots),
+      sideDots: Float32Array.from(sideDots),
+      beams: Float32Array.from(beams),
+    };
   });
+}
+
+function drawPrism(ctx, w, h, t, o, calm, a0, gain) {
+  stipBegin(w, h, calm);
+  const p = pitchOf(w, h, 6.6, 1.5);
+  const { staticDots, sideDots, beams } = prismStatic(w, h, p, o.pattern !== 'matrix');
+  for (let i = 0; i < staticDots.length; i += 4) {
+    stip(staticDots[i], staticDots[i + 1], staticDots[i + 2], staticDots[i + 3]);
+  }
+  const glint = frac(0.12 + t * 0.018) * 1.8 - 0.4;
+  const rSideBase = p * 0.5;
+  for (let i = 0; i < sideDots.length; i += 5) {
+    const gOff = (sideDots[i + 2] - glint) * (1 / 0.06);
+    const sheen = 0.5 * Math.exp(-(gOff * gOff));
+    const light = Math.min(1, sideDots[i + 3] + sheen * sideDots[i + 4]);
+    stip(sideDots[i], sideDots[i + 1], rSideBase * Math.sqrt(light), 0.4 + 0.6 * light);
+  }
+  const tFlow = t * 14;
+  for (let i = 0; i < beams.length; i += 9) {
+    const sxa = beams[i];
+    const sya = beams[i + 1];
+    const ux = beams[i + 2];
+    const uy = beams[i + 3];
+    const len = beams[i + 4];
+    const gap = beams[i + 5];
+    const r = beams[i + 6];
+    const a = beams[i + 7];
+    const fade = beams[i + 8];
+    const invFade = fade ? 1 / fade : 0;
+    for (let d = tFlow % gap; d < len; d += gap) {
+      const k = fade ? Math.exp(-d * invFade) : 1;
+      stip(sxa + ux * d, sya + uy * d, r * (0.6 + 0.4 * k), a * k);
+    }
+  }
   stipFlush(ctx, a0, o.shape === 'square', gain);
 }
 
@@ -2814,6 +3360,8 @@ function echoAt(x, y) {
   return e;
 }
 
+const RADAR_CORNERS = [[-1, -1], [1, -1], [-1, 1], [1, 1]];
+
 // Rings, ticks and spokes as [x, y, r, a]; echoes and open water as [x, y, angle, r, a].
 function radarStatic(w, h, p) {
   return cachedArt(`radar:${w}:${h}:${p}`, () => {
@@ -2828,11 +3376,18 @@ function radarStatic(w, h, p) {
       const major = n % 3 === 2;
       if (!scale && R > base * 0.33) scale = R;
       const m = Math.ceil((TAU * R) / (p * 1.6));
-      for (let i = 0; i < m; i++) {
-        const a = (i / m) * TAU;
-        const x = ox + Math.cos(a) * R;
-        const y = oy + Math.sin(a) * R;
-        if (on(x, y)) grid.push(x, y, p * (major ? 0.3 : 0.2), major ? 0.62 : 0.36);
+      const visCount = visibleAngleRanges(ox, oy, R, w, h, p, _ringVis);
+      for (let vi = 0; vi < visCount; vi += 2) {
+        const a0 = _ringVis[vi];
+        const a1 = _ringVis[vi + 1];
+        const iStart = Math.max(0, Math.ceil((a0 / TAU) * m));
+        const iEnd = Math.min(m - 1, a1 >= TAU ? m - 1 : Math.floor((a1 / TAU) * m));
+        for (let i = iStart; i <= iEnd; i++) {
+          const a = (i / m) * TAU;
+          const x = ox + Math.cos(a) * R;
+          const y = oy + Math.sin(a) * R;
+          if (on(x, y)) grid.push(x, y, p * (major ? 0.3 : 0.2), major ? 0.62 : 0.36);
+        }
       }
     }
     for (let s = 0; s < 12; s++) {
@@ -2860,20 +3415,27 @@ function radarStatic(w, h, p) {
     for (let ri = 0, r = p * 1.5; r < far; ri++, r += p) {
       const m = Math.floor((TAU * r) / p);
       const off = (ri & 1) * 0.5;
-      for (let i = 0; i < m; i++) {
-        const a = ((i + off) / m) * TAU;
-        const x = ox + Math.cos(a) * r;
-        const y = oy + Math.sin(a) * r;
-        if (!on(x, y)) continue;
-        const e = echoAt((x - ox) / base, (y - oy) / base);
-        if (e < ECHO_SEA) {
-          if (hash2(i, ri) < 0.16) water.push(x, y, a, p * 0.2, 0.55);
-          continue;
+      const visCount = visibleAngleRanges(ox, oy, r, w, h, p, _ringVis);
+      for (let vi = 0; vi < visCount; vi += 2) {
+        const a0 = _ringVis[vi];
+        const a1 = _ringVis[vi + 1];
+        const iStart = Math.max(0, Math.ceil((a0 / TAU) * m - off));
+        const iEnd = Math.min(m - 1, a1 >= TAU ? m - 1 : Math.floor((a1 / TAU) * m - off));
+        for (let i = iStart; i <= iEnd; i++) {
+          const a = ((i + off) / m) * TAU;
+          const x = ox + Math.cos(a) * r;
+          const y = oy + Math.sin(a) * r;
+          if (!on(x, y)) continue;
+          const e = echoAt((x - ox) / base, (y - oy) / base);
+          if (e < ECHO_SEA) {
+            if (hash2(i, ri) < 0.16) water.push(x, y, a, p * 0.2, 0.55);
+            continue;
+          }
+          const tier = (e - ECHO_SEA) / ECHO_TIER;
+          const level = Math.min(4, Math.floor(tier));
+          const contour = tier - Math.floor(tier) < 0.18;
+          land.push(x, y, a, p * (0.2 + 0.075 * level) * (contour ? 1.15 : 1), contour ? 1 : 0.55 + 0.1 * level);
         }
-        const tier = (e - ECHO_SEA) / ECHO_TIER;
-        const level = Math.min(4, Math.floor(tier));
-        const contour = tier - Math.floor(tier) < 0.18;
-        land.push(x, y, a, p * (0.2 + 0.075 * level) * (contour ? 1.15 : 1), contour ? 1 : 0.55 + 0.1 * level);
       }
     }
     return {
@@ -2923,7 +3485,9 @@ function drawRadar(ctx, w, h, t, o, calm, a0, gain) {
     stip(x, y, p * 0.55 * (0.4 + 0.6 * glow), 0.4 + 0.6 * glow);
     if (glow < 0.25) continue;
     const q = p * 2.2;
-    for (const [sx, sy] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) stip(x + sx * q, y + sy * q, p * 0.2, glow);
+    for (let c = 0; c < 4; c++) {
+      stip(x + RADAR_CORNERS[c][0] * q, y + RADAR_CORNERS[c][1] * q, p * 0.2, glow);
+    }
   }
   for (let i = 0; i < 6; i++) {
     const a = (i / 6) * TAU;
@@ -3210,7 +3774,7 @@ function drawLissajous(ctx, w, h, t, o, calm, a0, gain) {
       }
     }
   }
-  const rk = sc * 0.0085;
+  const rk = Math.max(0.64, sc * 0.0085);
   for (let o6 = 0; o6 < P.length; o6 += 6) {
     const nx = P[o6 + 3];
     const ny = P[o6 + 4];
@@ -3309,6 +3873,897 @@ function drawSpiral(ctx, w, h, t, o, calm, a0, gain) {
   stipFlush(ctx, a0, o.shape === 'square', gain);
 }
 
+// ---- aurora: layered ribbon curtains billowing with magnetic shimmer --------
+const AURORA_CURTAINS = [
+  [0.36, 0.22, 2.3, 0.0, 0.72, 0.88],
+  [0.49, 0.26, 3.1, 1.8, 0.92, 1.0],
+  [0.62, 0.20, 2.7, 3.6, 0.64, 0.82],
+];
+
+let AURORA_Y = new Float32Array(256);
+let AURORA_ENV = new Float32Array(256);
+
+function drawAurora(ctx, w, h, t, o, calm, a0, gain) {
+  stipBegin(w, h, calm);
+  const p = pitchOf(w, h, 8.0, 1.5);
+  const dx = p * 0.78;
+  const dy = p * 0.84;
+  const invW = 1 / (w || 1);
+  for (let c = 0; c < AURORA_CURTAINS.length; c++) {
+    const [yShare, hShare, freq, ph, str, pitchScale] = AURORA_CURTAINS[c];
+    const q = p * pitchScale;
+    const ch = h * hShare;
+    const dv = dy / Math.max(ch, 12);
+    const steps = Math.ceil(1 / dv);
+    if (AURORA_Y.length < steps) {
+      AURORA_Y = new Float32Array(steps);
+      AURORA_ENV = new Float32Array(steps);
+    }
+    for (let s = 0; s < steps; s++) {
+      const v = s * dv;
+      AURORA_Y[s] = v * ch;
+      AURORA_ENV[s] = Math.exp(-v * 2.45) * (1 - Math.exp(-v * 14)) * 2.2 * str;
+    }
+    const freqHalf = freq * TAU * 0.5;
+    const freqHigh = freq * TAU * 1.15;
+    for (let x = 0; x <= w; x += dx) {
+      const u = x * invW;
+      const a1 = u * freqHalf + ph + t * 0.16;
+      const a2 = u * freqHigh - t * 0.21 + c;
+      const wave = Math.sin(a1) * 0.055 + Math.cos(a2) * 0.028;
+      const slope = Math.cos(a1) * freq * 0.55 - Math.sin(a2) * freq * 0.35;
+      const foldBoost = 1 / (1 + slope * slope * 0.22);
+      const yBase = h * (yShare + wave);
+      const shimmer = 0.52 + 0.48 * Math.sin(u * 36 + t * 0.85 + c * 2.1);
+      const edgeFade = Math.sin(clamp(u, 0, 1) * Math.PI) ** 0.45;
+      const colGain = foldBoost * shimmer * edgeFade;
+      if (colGain * 1.55 * str < 0.04) continue;
+      for (let s = 0; s < steps; s++) {
+        const y = yBase - AURORA_Y[s];
+        if (y < -q) break;
+        if (y > h + q) continue;
+        const light = Math.min(1, AURORA_ENV[s] * colGain);
+        if (light < 0.04) continue;
+        stip(x, y, q * 0.44 * Math.sqrt(light), 0.25 + 0.75 * light);
+      }
+    }
+  }
+  stipFlush(ctx, a0, o.shape === 'square', gain);
+}
+
+// ---- caustics: domain-warped fluid wave interference light web ----------------
+function drawCaustics(ctx, w, h, t, o, calm, a0, gain) {
+  stipBegin(w, h, calm);
+  const base = Math.min(w, h);
+  const p = pitchOf(w, h, 8.4, 1.6);
+  const hex = o.pattern !== 'matrix';
+  const rise = hex ? p * 0.866 : p;
+  const rmax = p * 0.52;
+  const cx = w / 2;
+  const cy = h / 2;
+  const ph1 = t * 0.28;
+  const ph2 = -t * 0.21;
+  const ph3 = t * 0.16;
+  for (let j = 0, y = p / 2; y < h + p; j++, y += rise) {
+    for (let x = hex && j & 1 ? p : p / 2; x < w + p; x += p) {
+      const u0 = ((x - cx) / base) * 3.1;
+      const v0 = ((y - cy) / base) * 3.1;
+      const u = u0 + 0.34 * Math.sin(v0 * 1.7 + ph1) + 0.16 * Math.cos(u0 * 2.3 + ph2);
+      const v = v0 + 0.34 * Math.cos(u0 * 1.6 + ph2) + 0.16 * Math.sin(v0 * 2.4 + ph3);
+      const w1 = Math.sin(u * 2.5 + v * 1.2 + ph1);
+      const w2 = Math.sin(-u * 1.85 + v * 2.35 + ph2);
+      const w3 = Math.cos((u + v) * 2.05 + ph3);
+      const mag = Math.abs(w1 + w2 + 0.65 * w3) / 2.65;
+      const web = Math.exp(-(mag * mag) * 16);
+      const glow = Math.max(web, 0.22 * (1 - smoothstep(0, 0.7, mag)));
+      if (glow < 0.04) continue;
+      stip(x, y, rmax * Math.sqrt(glow), 0.22 + 0.78 * web);
+    }
+  }
+  stipFlush(ctx, a0, o.shape === 'square', gain);
+}
+
+// ---- eclipse: total solar corona with radial streamers & prominence ----------
+function drawEclipse(ctx, w, h, t, o, calm, a0, gain) {
+  stipBegin(w, h, calm);
+  const base = Math.min(w, h);
+  const p = pitchOf(w, h, 7.6, 1.5);
+  const cx = w * 0.5;
+  const cy = h * 0.49;
+  const R = base * 0.155;
+  const far = Math.hypot(Math.max(cx, w - cx), Math.max(cy, h - cy));
+  const tilt = -0.34 + Math.sin(t * 0.08) * 0.04;
+
+  // Inner chromosphere & diamond-ring beads along the lunar limb
+  const rimCount = Math.max(48, Math.round((TAU * R) / (p * 0.7)));
+  for (let i = 0; i < rimCount; i++) {
+    const a = (i / rimCount) * TAU;
+    const bead = 0.65 + 0.35 * Math.sin(a * 13 + t * 0.5);
+    const diamond = Math.exp(-(((wrapAngle(a + 0.72) - Math.PI) * 5) ** 2)) * 0.35;
+    stip(cx + Math.cos(a) * R, cy + Math.sin(a) * R, p * (0.28 + 0.22 * bead + diamond), 0.78 + 0.22 * bead);
+  }
+
+  // Sweeping prominence loop on the limb
+  const promA = -0.64;
+  for (let k = -12; k <= 12; k++) {
+    const u = k / 12;
+    const arch = Math.cos(u * Math.PI * 0.5);
+    const rr = R * (1.01 + 0.16 * arch + 0.015 * Math.sin(u * 6 + t * 1.2));
+    const aa = promA + u * 0.17;
+    stip(cx + Math.cos(aa) * rr, cy + Math.sin(aa) * rr, p * (0.2 + 0.16 * arch), 0.55 + 0.4 * arch);
+  }
+
+  // Radial coronal helmet streamers & polar plumes
+  const dr = p * 0.88;
+  for (let ri = 0, r = R + p * 0.7; r < far; ri++, r += dr) {
+    const m = Math.max(24, Math.floor((TAU * r) / p));
+    const off = (ri & 1) * 0.5;
+    const radialNorm = (r - R) / Math.max(base * 0.28, 1);
+    const falloff = Math.exp(-radialNorm * 1.15);
+    if (falloff < 0.03) break;
+    for (let i = 0; i < m; i++) {
+      const a = ((i + off) / m) * TAU;
+      const eq = Math.abs(Math.cos(a - tilt)) ** 1.9;
+      const plume = 0.32 + 0.68 * eq;
+      const ray = 0.5 + 0.5 * Math.sin(a * 20 + Math.sin(a * 4) * 1.3 - radialNorm * 3.8 + t * 0.48);
+      const ray2 = 0.5 + 0.5 * Math.cos(a * 33 - radialNorm * 2.2 - t * 0.32);
+      const light = falloff * plume * (0.35 + 0.65 * (ray * 0.65 + ray2 * 0.35));
+      if (light < 0.04) continue;
+      stip(cx + Math.cos(a) * r, cy + Math.sin(a) * r, p * 0.46 * Math.sqrt(light), 0.25 + 0.75 * light);
+    }
+  }
+  stipFlush(ctx, a0, o.shape === 'square', gain);
+}
+
+// ---- pendulum: coupled multi-phase pendulum wave braid -----------------------
+function drawPendulum(ctx, w, h, t, o, calm, a0, gain) {
+  stipBegin(w, h, calm);
+  const base = Math.min(w, h);
+  const p = pitchOf(w, h, 7.6, 1.85);
+  const rFloor = p < 2.2 ? 0.31 : 0;
+  const count = clamp(Math.round(w / (p * 3.2)), 16, 40);
+  const x0 = w * 0.1;
+  const span = w * 0.8;
+  const pivotY = h * 0.14;
+  const len = h * 0.62;
+  const amp = clamp(base * 0.18, 14, 140);
+  const tau = t * 0.68 + 7.2;
+
+  for (let k = 0; k < count; k++) {
+    const f = k / (count - 1 || 1);
+    const px = x0 + f * span;
+    const freq = 1.0 + k * 0.052;
+    const ang = tau * freq;
+    const swing = Math.sin(ang);
+    const depth = Math.cos(ang);
+    const bx = px + swing * amp * 0.24;
+    const by = pivotY + len * (0.52 + 0.34 * (1 - 0.12 * swing * swing)) + depth * amp * 0.32;
+
+    // Suspension cord dots
+    const cordSteps = 8;
+    for (let s = 1; s < cordSteps; s++) {
+      const q = s / cordSteps;
+      stip(lerp(px, bx, q), lerp(pivotY, by, q), Math.max(rFloor, p * 0.17), 0.18 + 0.16 * q);
+    }
+
+    // Trailing harmonic echo dots
+    for (let e = 1; e <= 5; e++) {
+      const ea = (tau - e * 0.14) * freq;
+      const es = Math.sin(ea);
+      const ed = Math.cos(ea);
+      const ex = px + es * amp * 0.24;
+      const ey = pivotY + len * (0.52 + 0.34 * (1 - 0.12 * es * es)) + ed * amp * 0.32;
+      stip(ex, ey, Math.max(rFloor, p * (0.34 - e * 0.04)), (1 - e / 6) * 0.42);
+    }
+
+    // Primary pendulum bob
+    const dNorm = 0.5 + 0.5 * depth;
+    stip(bx, by, p * (0.45 + 0.32 * dNorm), 0.5 + 0.5 * dNorm);
+
+    // Phase bridge dot to next oscillator
+    if (k + 1 < count) {
+      const f2 = (k + 1) / (count - 1 || 1);
+      const px2 = x0 + f2 * span;
+      const ang2 = tau * (1.0 + (k + 1) * 0.052);
+      const bx2 = px2 + Math.sin(ang2) * amp * 0.24;
+      const by2 = pivotY + len * (0.52 + 0.34 * (1 - 0.12 * Math.sin(ang2) ** 2)) + Math.cos(ang2) * amp * 0.32;
+      stip((bx + bx2) * 0.5, (by + by2) * 0.5, Math.max(rFloor, p * 0.22), 0.48);
+    }
+  }
+  stipFlush(ctx, a0, o.shape === 'square', gain);
+}
+
+// ---- vortex: swirling dual-eddy vortex field along diagonal flow -------------
+function vortexStatic(w, h, p, hex) {
+  return cachedArt(`vortex:${w}:${h}:${p}:${hex}`, () => {
+    const base = Math.min(w, h);
+    const invBase = 1 / base;
+    const rise = hex ? p * 0.866 : p;
+    const e1x = w * 0.34;
+    const e1y = h * 0.38;
+    const e2x = w * 0.66;
+    const e2y = h * 0.62;
+    const cx = w * 0.5;
+    const cy = h * 0.5;
+    const core = 0.085;
+    const cells = [];
+    for (let j = 0, y = p / 2; y < h + p; j++, y += rise) {
+      for (let x = hex && j & 1 ? p : p / 2; x < w + p; x += p) {
+        const dx1 = (x - e1x) * invBase;
+        const dy1 = (y - e1y) * invBase;
+        const dx2 = (x - e2x) * invBase;
+        const dy2 = (y - e2y) * invBase;
+        const r1 = Math.sqrt(dx1 * dx1 + dy1 * dy1);
+        const r2 = Math.sqrt(dx2 * dx2 + dy2 * dy2);
+        const eye = Math.min(smoothstep(0.025, 0.12, r1), smoothstep(0.025, 0.12, r2));
+        if (eye <= 0) continue;
+        const a1 = Math.atan2(dy1, dx1);
+        const a2 = Math.atan2(dy2, dx2);
+        const psi =
+          0.58 * Math.log(r1 + core) -
+          0.58 * Math.log(r2 + core) +
+          0.16 * (a1 - a2) +
+          0.78 * (((x - cx) * 0.55 - (y - cy) * 0.83) * invBase);
+        const energy = clamp(0.28 / (r1 + 0.18) + 0.28 / (r2 + 0.18), 0.15, 1.25);
+        const wgt = energy * eye;
+        if (wgt < 0.04) continue;
+        cells.push(x, y, psi * 16, wgt);
+      }
+    }
+    return Float32Array.from(cells);
+  });
+}
+
+function drawVortex(ctx, w, h, t, o, calm, a0, gain) {
+  stipBegin(w, h, calm);
+  const p = pitchOf(w, h, 8.2, 1.6);
+  const cells = vortexStatic(w, h, p, o.pattern !== 'matrix');
+  const rmax = p * 0.52;
+  const ph = t * 0.52;
+  for (let i = 0; i < cells.length; i += 4) {
+    const stream = (0.5 + 0.5 * Math.cos(cells[i + 2] - ph)) ** 2.2;
+    const light = Math.min(1, stream * cells[i + 3]);
+    if (light < 0.04) continue;
+    stip(cells[i], cells[i + 1], rmax * Math.sqrt(light), 0.26 + 0.74 * light);
+  }
+  stipFlush(ctx, a0, o.shape === 'square', gain);
+}
+
+// ---- flock: banking murmuration ribbons across calm sky ----------------------
+const FLOCK_RIBBONS = [
+  [0.28, 0.42, 0.36, 0.14, 0.0, 1.0],
+  [0.52, 0.56, 0.32, 0.17, 2.1, 0.85],
+  [0.72, 0.34, 0.28, 0.12, 4.2, 0.72],
+];
+
+function drawFlock(ctx, w, h, t, o, calm, a0, gain) {
+  stipBegin(w, h, calm);
+  const base = Math.min(w, h);
+  const p = pitchOf(w, h, 5.4, 1.3);
+  const perRibbon = clamp(Math.round(sizeOf(w, h) * 320), 65, 340);
+  const rnd = seeded(2049);
+  for (let r = 0; r < FLOCK_RIBBONS.length; r++) {
+    const [yc, ampX, ampY, spread, ph, weight] = FLOCK_RIBBONS[r];
+    for (let i = 0; i < perRibbon; i++) {
+      const s0 = i / perRibbon;
+      const offN = (rnd() - 0.5) * 2;
+      const offB = (rnd() - 0.5) * 2;
+      const jitter = rnd();
+      const s = frac(s0 + t * (0.028 + 0.008 * r));
+      const ang = s * TAU + ph;
+      const bank = Math.sin(ang * 2 + t * 0.26 + r);
+      const cx = w * (0.1 + 0.8 * s) + Math.sin(ang * 1.5 + t * 0.15) * w * ampX * 0.18;
+      const cy = h * yc + Math.sin(ang + t * 0.18) * h * ampY + Math.cos(ang * 2.3) * h * 0.06;
+      const width = base * spread * (0.28 + 0.72 * Math.abs(bank));
+      const thick = base * spread * 0.28;
+      const x = cx + offN * width * Math.cos(bank * 0.8) - offB * thick * Math.sin(bank * 0.8);
+      const y = cy + offN * width * 0.38 * Math.sin(bank * 0.8) + offB * thick * Math.cos(bank * 0.8);
+      const env = Math.sin(s * Math.PI) ** 0.5;
+      const fade = smoothstep(0, 0.22, env);
+      if (fade <= 0.01) continue;
+      const edgeDensity = 1 / (0.42 + 0.58 * Math.abs(bank));
+      const d = clamp((0.35 + 0.65 * jitter) * env * weight * edgeDensity * 0.75, 0, 1) * fade;
+      stip(x, y, p * (0.28 + 0.44 * Math.sqrt(d)) * fade, (0.24 + 0.74 * d) * fade);
+    }
+  }
+  stipFlush(ctx, a0, o.shape === 'square', gain);
+}
+
+// ---- quasicrystal: five-fold Penrose wave interference lattice ---------------
+const QC_DIRS = Array.from({ length: 5 }, (_, k) => {
+  const a = (k * TAU) / 5 + 0.18;
+  return [Math.cos(a), Math.sin(a), Math.cos(k * 1.7 + 0.4)];
+});
+
+function drawQuasicrystal(ctx, w, h, t, o, calm, a0, gain) {
+  stipBegin(w, h, calm);
+  const base = Math.min(w, h);
+  const p = pitchOf(w, h, 7.8, 1.5);
+  const hex = o.pattern !== 'matrix';
+  const rise = hex ? p * 0.866 : p;
+  const rmax = p * 0.5;
+  const cx = w / 2;
+  const cy = h / 2;
+  const k0 = TAU / Math.max(4.4 * p, base * 0.048);
+  const invAp = 1 / (Math.sqrt(w * w + h * h) * 0.52);
+  const [ux0, uy0, r0] = QC_DIRS[0];
+  const [ux1, uy1, r1] = QC_DIRS[1];
+  const [ux2, uy2, r2] = QC_DIRS[2];
+  const [ux3, uy3, r3] = QC_DIRS[3];
+  const [ux4, uy4, r4] = QC_DIRS[4];
+  const ph0 = t * 0.15 * r0;
+  const ph1 = t * 0.15 * r1;
+  const ph2 = t * 0.15 * r2;
+  const ph3 = t * 0.15 * r3;
+  const ph4 = t * 0.15 * r4;
+  for (let j = 0, y = p / 2; y < h + p; j++, y += rise) {
+    const dy = y - cy;
+    const dy2 = dy * dy;
+    const y0 = dy * uy0;
+    const y1 = dy * uy1;
+    const y2 = dy * uy2;
+    const y3 = dy * uy3;
+    const y4 = dy * uy4;
+    for (let x = hex && j & 1 ? p : p / 2; x < w + p; x += p) {
+      const dx = x - cx;
+      const sum =
+        Math.cos(k0 * (dx * ux0 + y0) + ph0) +
+        Math.cos(k0 * (dx * ux1 + y1) + ph1) +
+        Math.cos(k0 * (dx * ux2 + y2) + ph2) +
+        Math.cos(k0 * (dx * ux3 + y3) + ph3) +
+        Math.cos(k0 * (dx * ux4 + y4) + ph4);
+      let v = smoothstep(0.18, 0.82, Math.abs(sum) * 0.2);
+      if (v < 0.03) continue;
+      v *= 1 - 0.55 * smoothstep(0.68, 1.04, Math.sqrt(dx * dx + dy2) * invAp);
+      if (v < 0.03) continue;
+      stip(x, y, rmax * Math.sqrt(v), 0.26 + 0.74 * v);
+    }
+  }
+  stipFlush(ctx, a0, o.shape === 'square', gain);
+}
+
+// ---- rings: inclined planetary orbital rings with Cassini gaps ---------------
+function drawRings(ctx, w, h, t, o, calm, a0, gain) {
+  stipBegin(w, h, calm);
+  const base = Math.min(w, h);
+  const p = pitchOf(w, h, 6.8, 1.45);
+  const cx = w * 0.5;
+  const cy = h * 0.51;
+  const R = base * 0.135;
+  const R2 = R * R;
+  const backR2 = R * 0.98 * (R * 0.98);
+  const tilt = 0.34;
+  const rot = -0.34;
+  const cr = Math.cos(rot);
+  const sr = Math.sin(rot);
+
+  // Subtle crescent-lit planetary globe at the center
+  const globeStep = p * 0.95;
+  const nG = Math.ceil(R / globeStep);
+  for (let iy = -nG; iy <= nG; iy++) {
+    for (let ix = -nG; ix <= nG; ix++) {
+      const x = ix * globeStep;
+      const y = iy * globeStep;
+      const rr2 = x * x + y * y;
+      if (rr2 > R2) continue;
+      const rr = Math.sqrt(rr2);
+      const nx = x / R;
+      const ny = y / R;
+      const nz = Math.sqrt(Math.max(0, 1 - nx * nx - ny * ny));
+      const lit = clamp(nx * -0.52 + ny * -0.58 + nz * 0.62, 0, 1);
+      const rim = Math.exp(-(((rr / R - 0.96) / 0.09) ** 2)) * 0.45;
+      const val = clamp(0.08 + 0.72 * lit + rim, 0, 1);
+      if (val < 0.14) continue;
+      stip(cx + x, cy + y, p * 0.36 * Math.sqrt(val), 0.22 + 0.68 * val);
+    }
+  }
+
+  // Concentric orbital rings with Cassini (2.06..2.22) and Encke (2.60..2.65) gaps
+  const rMin = R * 1.38;
+  const rMax = R * 2.92;
+  const dr = p * 0.85;
+  for (let ri = 0, r = rMin; r <= rMax; ri++, r += dr) {
+    const u = r / R;
+    if ((u > 2.06 && u < 2.22) || (u > 2.60 && u < 2.65)) continue;
+    const band =
+      (u < 1.62 ? 0.52 : u < 2.06 ? 0.95 : u < 2.60 ? 0.82 : 0.65) *
+      (0.75 + 0.25 * Math.sin(u * 26));
+    const speed = (t * 0.24) / (u ** 1.45);
+    const m = Math.max(36, Math.round((TAU * r) / (p * 0.95)));
+    const off = (ri & 1) * 0.5;
+    for (let i = 0; i < m; i++) {
+      const a = ((i + off) / m) * TAU + speed;
+      const sa = Math.sin(a);
+      const px0 = Math.cos(a) * r;
+      const py0 = sa * r * tilt;
+      const sx = px0 * cr - py0 * sr;
+      const sy = px0 * sr + py0 * cr;
+      // Hide back-half behind planetary sphere
+      if (sa < 0 && sx * sx + sy * sy < backR2) continue;
+      const spoke = 0.78 + 0.22 * Math.sin(a * 5 + u * 4 - t * 0.3);
+      const front = 0.68 + 0.32 * sa;
+      const light = clamp(band * spoke * front, 0, 1);
+      stip(cx + sx, cy + sy, p * 0.38 * Math.sqrt(light), 0.26 + 0.74 * light);
+    }
+  }
+  stipFlush(ctx, a0, o.shape === 'square', gain);
+}
+
+// ---- turing: multi-scale reaction-diffusion stripe labyrinth ridges ----------
+function drawTuring(ctx, w, h, t, o, calm, a0, gain) {
+  stipBegin(w, h, calm);
+  const base = Math.min(w, h);
+  const p = pitchOf(w, h, 7.6, 1.5);
+  const hex = o.pattern !== 'matrix';
+  const rise = hex ? p * 0.866 : p;
+  const rmax = p * 0.5;
+  const cx = w / 2;
+  const cy = h / 2;
+  const freq = clamp(base / 48, 8, 22);
+  const ph = t * 0.14;
+  for (let j = 0, y = p / 2; y < h + p; j++, y += rise) {
+    for (let x = hex && j & 1 ? p : p / 2; x < w + p; x += p) {
+      const u = (x - cx) / base;
+      const v = (y - cy) / base;
+      const w1 = Math.sin(u * 4.3 + v * 2.9 + ph) + 0.5 * Math.cos(v * 6.1 - u * 3.1 - ph * 0.8);
+      const w2 = Math.cos(u * 3.5 - v * 4.7 - ph * 0.9) + 0.5 * Math.sin(u * 5.7 + v * 4.2 + ph);
+      const uu = u + 0.16 * w1;
+      const vv = v + 0.16 * w2;
+      const f =
+        Math.sin(uu * freq) * Math.cos(vv * freq * 0.94) +
+        0.58 * Math.sin((uu * 0.72 - vv * 0.69) * freq * 1.18 + 0.7);
+      const ridge = Math.exp(-((f / 0.28) ** 2));
+      if (ridge < 0.04) continue;
+      stip(x, y, rmax * Math.sqrt(ridge), 0.24 + 0.76 * ridge);
+    }
+  }
+  stipFlush(ctx, a0, o.shape === 'square', gain);
+}
+
+// ---- rain: quiet tilted rain streaks meeting widening concentric ripples -----
+function drawRain(ctx, w, h, t, o, calm, a0, gain) {
+  stipBegin(w, h, calm);
+  const base = Math.min(w, h);
+  const p = pitchOf(w, h, 6.2, 1.85);
+  const rMin = p < 2.4 ? 0.31 : 0;
+  const yh = h * 0.67;
+  const slant = -0.18;
+  const drops = clamp(Math.round(sizeOf(w, h) * 145), 24, 155);
+  const rnd = seeded(9187);
+
+  // Tilted rain streaks falling toward the water plane
+  for (let i = 0; i < drops; i++) {
+    const sx = rnd() * (w + h * 0.22);
+    const sy0 = rnd();
+    const speed = 0.42 + rnd() * 0.36;
+    const depth = 0.4 + 0.6 * rnd();
+    const targetY = yh + (h - yh) * rnd() * 0.88;
+    const prog = frac(sy0 + t * speed);
+    const tipY = prog * targetY;
+    const tipX = sx + tipY * slant;
+    const len = base * (0.045 + 0.04 * depth);
+    const steps = 5;
+    for (let s = 0; s < steps; s++) {
+      const f = s / steps;
+      const y = tipY - f * len;
+      if (y < 0 || y > targetY) continue;
+      const x = tipX - f * len * slant;
+      stip(x, y, Math.max(rMin, p * (0.34 - 0.18 * f) * depth), (1 - f) * 0.78 * depth);
+    }
+  }
+
+  // Widening concentric ripples on the perspective water plane below
+  const ripples = clamp(Math.round(sizeOf(w, h) * 20), 6, 22);
+  for (let i = 0; i < ripples; i++) {
+    const rx = w * (0.08 + 0.84 * rnd());
+    const dNorm = 0.08 + 0.86 * rnd();
+    const ry = yh + (h - yh) * (dNorm * dNorm * 0.85 + 0.15 * dNorm);
+    const life = frac(rnd() + t * (0.28 + 0.12 * rnd()));
+    const fade = (1 - life) * Math.sin(Math.min(1, life * 4) * Math.PI * 0.5);
+    if (fade < 0.04) continue;
+    const persp = 0.45 + 0.55 * ((ry - yh) / Math.max(h - yh, 1));
+    const maxR = base * 0.085 * persp;
+    for (let ring = 0; ring < 2; ring++) {
+      const rl = life - ring * 0.18;
+      if (rl <= 0) continue;
+      const radX = rl * maxR;
+      const radY = radX * (0.22 + 0.14 * persp);
+      const n = Math.max(12, Math.round((TAU * radX) / (p * 1.15)));
+      const ringAlpha = fade * (ring === 0 ? 0.85 : 0.45);
+      for (let k = 0; k < n; k++) {
+        const a = (k / n) * TAU;
+        stip(rx + Math.cos(a) * radX, ry + Math.sin(a) * radY, Math.max(rMin, p * 0.24 * persp), ringAlpha);
+      }
+    }
+  }
+  stipFlush(ctx, a0, o.shape === 'square', gain);
+}
+
+// ---------------------------------------------------------------------------
+// Image -> dot grid (`dotGridFromPixels`, `convertImageToDotGrid`)
+//
+// Turns any picture into a compact grid of dot levels, one hex digit a cell,
+// that `drawCustomImage` draws in ink alone. The converter is pure typed-array
+// code, so the browser and scripts/dot-art-gen.mjs run the same function.
+//
+// A grid is { cols, rows, data, look, contrast, invert?, cutout? }:
+//   data     cols * rows hex digits, row by row. Each is the cell's lightness
+//            on a gamma 2 scale (0 black, f white), from linear Rec. 709
+//            luminance. A light ink draws a dot of that radius and a dark ink
+//            a dot of what is left of it, so equal steps are equal steps of
+//            dot size and a picture stays a positive on any ground.
+//   look     'halftone' (hexagonal lattice, dot size carries tone), 'stipple'
+//            (square lattice, Atkinson dither, every dot one size) or 'grid'
+//            (square lattice, five dot sizes). A grid without one is 'grid'.
+//   invert   draws the negative.
+//   cutout   the picture had a transparent ground: `data` is its ink coverage,
+//            drawn as it is on any ground.
+//   contrast the 0..100 setting it was made with, kept for the controls.
+// ---------------------------------------------------------------------------
+
+export const DOT_LOOKS = Object.freeze(['halftone', 'stipple', 'grid']);
+// Columns for each density, before the look's lattice and the limits fit them.
+export const DOT_DENSITIES = Object.freeze({ airy: 44, balanced: 58, fine: 72 });
+// The same limits are checked in apply.js and in ass_webui_common.cc.
+export const DOT_GRID_LIMITS = Object.freeze({ minCols: 16, maxCols: 72, minRows: 10, maxRows: 48 });
+// What a full-window backdrop is sampled at.
+export const DOT_BACKDROP_ASPECT = 1.6;
+const HEX_RISE = Math.sqrt(3) / 2; // a hexagonal lattice's row pitch, in column pitches
+const TAPS_MAX = 6; // samples a cell side
+
+// The 8 x 8 Bayer matrix, 0..63: bit-reversed interleave of x ^ y and y.
+const BAYER8 = new Uint8Array(64);
+for (let y = 0; y < 8; y++) {
+  for (let x = 0; x < 8; x++) {
+    let value = 0;
+    for (let bit = 0; bit < 3; bit++) {
+      value |= ((((x ^ y) >> bit) & 1) << (5 - 2 * bit)) | (((y >> bit) & 1) << (4 - 2 * bit));
+    }
+    BAYER8[y * 8 + x] = value;
+  }
+}
+
+const SRGB_LINEAR = new Float32Array(256);
+for (let i = 0; i < 256; i++) {
+  const c = i / 255;
+  SRGB_LINEAR[i] = c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+}
+
+// A stored or received grid, or null. Unknown keys are dropped.
+export function sanitizeDotGrid(g) {
+  if (!g || typeof g !== 'object') return null;
+  const { minCols, maxCols, minRows, maxRows } = DOT_GRID_LIMITS;
+  const { cols, rows, data } = g;
+  if (!Number.isInteger(cols) || !Number.isInteger(rows) || typeof data !== 'string') return null;
+  if (cols < minCols || cols > maxCols || rows < minRows || rows > maxRows) return null;
+  if (data.length !== cols * rows || !/^[0-9a-f]+$/i.test(data)) return null;
+  const out = {
+    cols,
+    rows,
+    data: data.toLowerCase(),
+    look: DOT_LOOKS.includes(g.look) ? g.look : 'grid',
+    contrast: Number.isInteger(g.contrast) && g.contrast >= 0 && g.contrast <= 100 ? g.contrast : 50,
+  };
+  if (g.invert === true) out.invert = true;
+  if (g.cutout === true) out.cutout = true;
+  return out;
+}
+
+// The grid's size for a picture of `sw` x `sh`, and the part of the picture it
+// samples: { cols, rows, rise, x0, y0, step } in source pixels. Options:
+//   look, density ('airy' | 'balanced' | 'fine') or cols, aspect (the grid's
+//   width / height; the picture's own when absent), fit ('cover' fills the
+//   grid and crops the picture, 'contain' keeps all of it).
+// Cells are square in the picture, so nothing is ever stretched.
+export function dotGridGeometry(sw, sh, options = {}) {
+  const { minCols, maxCols, minRows, maxRows } = DOT_GRID_LIMITS;
+  const rise = options.look === 'halftone' ? HEX_RISE : 1;
+  const aspect = options.aspect > 0 ? options.aspect : sw / sh;
+  const want = Number.isFinite(options.cols) ? options.cols : DOT_DENSITIES[options.density] || DOT_DENSITIES.balanced;
+  let cols = clamp(Math.round(want), minCols, maxCols);
+  let rows = Math.round(cols / aspect / rise);
+  if (rows > maxRows) {
+    rows = maxRows;
+    cols = clamp(Math.round(rows * rise * aspect), minCols, maxCols);
+  }
+  rows = Math.max(rows, minRows);
+  const gw = cols;
+  const gh = rows * rise;
+  const step = options.fit === 'contain' ? Math.max(sw / gw, sh / gh) : Math.min(sw / gw, sh / gh);
+  return { cols, rows, rise, x0: (sw - gw * step) / 2, y0: (sh - gh * step) / 2, step };
+}
+
+// The value a share `q` of the cells lie under, from a 64-step histogram.
+function toneQuantile(v, n, q) {
+  const hist = new Uint32Array(64);
+  for (let i = 0; i < n; i++) hist[Math.min(63, (v[i] * 64) | 0)]++;
+  let seen = 0;
+  for (let b = 0; b < 64; b++) {
+    seen += hist[b];
+    if (seen >= q * n) return (b + 0.5) / 64;
+  }
+  return 1;
+}
+
+// Converts RGBA pixels (a Uint8Array or Uint8ClampedArray of sw * sh * 4) to a
+// grid. Options: those of dotGridGeometry, and contrast (0..100, 50 neutral),
+// invert, cutout (true or false; found from the picture's alpha when absent),
+// sharpen (0..1, local contrast).
+export function dotGridFromPixels(rgba, sw, sh, options = {}) {
+  if (!(sw > 0) || !(sh > 0) || !rgba || rgba.length < sw * sh * 4) {
+    throw new Error('No pixels to convert');
+  }
+  const look = DOT_LOOKS.includes(options.look) ? options.look : 'halftone';
+  const contrast = clamp(Math.round(options.contrast ?? 50), 0, 100);
+  const { cols, rows, rise, x0, y0, step } = dotGridGeometry(sw, sh, { ...options, look });
+  const hex = look === 'halftone';
+  const n = cols * rows;
+  const taps = clamp(Math.ceil(step), 1, TAPS_MAX);
+  const lum = new Float32Array(n); // linear luminance of what is opaque
+  const cover = new Float32Array(n); // alpha
+
+  // 1. Each cell is the mean of the pixels under it, in linear light.
+  let clear = 0;
+  for (let r = 0; r < rows; r++) {
+    const top = y0 + r * rise * step;
+    const left0 = x0 + (hex && r & 1 ? 0.5 * step : 0);
+    for (let c = 0; c < cols; c++) {
+      const left = left0 + c * step;
+      let sumY = 0;
+      let sumA = 0;
+      for (let j = 0; j < taps; j++) {
+        const y = Math.floor(top + ((j + 0.5) / taps) * step);
+        if (y < 0 || y >= sh) continue;
+        for (let i = 0; i < taps; i++) {
+          const x = Math.floor(left + ((i + 0.5) / taps) * step);
+          if (x < 0 || x >= sw) continue;
+          const p = (y * sw + x) * 4;
+          const a = rgba[p + 3] / 255;
+          sumY += a * (0.2126 * SRGB_LINEAR[rgba[p]] + 0.7152 * SRGB_LINEAR[rgba[p + 1]] + 0.0722 * SRGB_LINEAR[rgba[p + 2]]);
+          sumA += a;
+        }
+      }
+      const k = r * cols + c;
+      cover[k] = sumA / (taps * taps);
+      lum[k] = sumA > 0 ? sumY / sumA : 1;
+      if (cover[k] < 0.5) clear++;
+    }
+  }
+
+  // 2. Tone on a gamma 2 scale. A picture with a transparent ground is a
+  // cutout: its tone is how much ink a cell takes, and the ground takes none.
+  const cutout = typeof options.cutout === 'boolean' ? options.cutout : clear > n * 0.03;
+  const v = new Float32Array(n);
+  if (cutout) {
+    let lo = 1;
+    let hi = 0;
+    let mean = 0;
+    let solid = 0;
+    for (let k = 0; k < n; k++) {
+      if (cover[k] < 0.5) continue;
+      const l = Math.sqrt(lum[k]);
+      lo = Math.min(lo, l);
+      hi = Math.max(hi, l);
+      mean += l;
+      solid++;
+    }
+    const span = hi - lo;
+    // A flat figure is solid; a shaded one keeps its shading, darker or
+    // lighter whichever leaves more of it inked.
+    const darkFigure = solid > 0 && mean / solid - lo < span / 2;
+    for (let k = 0; k < n; k++) {
+      let ink = 1;
+      if (span > 0.12) {
+        const d = (Math.sqrt(lum[k]) - lo) / span;
+        ink = 0.3 + 0.7 * clamp(darkFigure ? 1 - d : d, 0, 1);
+      }
+      v[k] = Math.sqrt(cover[k] * ink);
+    }
+  } else {
+    // On white paper, as a transparent picture is shown anywhere else.
+    for (let k = 0; k < n; k++) v[k] = Math.sqrt(lum[k] * cover[k] + 1 - cover[k]);
+    // Auto-levels: the darkest and lightest 1.5% clip, and the rest fills the
+    // range. A flat picture is stretched threefold at most, so its noise is not.
+    const lo = toneQuantile(v, n, 0.015);
+    const hi = toneQuantile(v, n, 0.985);
+    if (hi - lo > 0.06) {
+      const span = Math.max(hi - lo, 1 / 3);
+      const from = clamp((lo + hi - span) / 2, 0, 1 - span);
+      for (let k = 0; k < n; k++) v[k] = clamp((v[k] - from) / span, 0, 1);
+    }
+  }
+
+  // 3. Local contrast: each cell moves away from the mean of its neighbours,
+  // which keeps edges sharp at a few dozen cells across.
+  const sharpen = clamp(options.sharpen ?? 0.6, 0, 1);
+  if (sharpen > 0) {
+    const src = Float32Array.from(v);
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        let sum = 0;
+        let count = 0;
+        for (let j = Math.max(0, r - 1); j <= Math.min(rows - 1, r + 1); j++) {
+          for (let i = Math.max(0, c - 1); i <= Math.min(cols - 1, c + 1); i++) {
+            sum += src[j * cols + i];
+            count++;
+          }
+        }
+        const k = r * cols + c;
+        v[k] = clamp(src[k] + sharpen * (src[k] - sum / count), 0, 1);
+      }
+    }
+  }
+
+  // 4. Contrast: a curve through 0, 1/2 and 1, a little steep at neutral.
+  const steep = 1.2 * 2 ** ((contrast - 50) / 28);
+  for (let k = 0; k < n; k++) {
+    const a = v[k] ** steep;
+    const b = (1 - v[k]) ** steep;
+    v[k] = a + b > 0 ? a / (a + b) : 0.5;
+  }
+
+  // 5. The look's own levels.
+  const HEX = '0123456789abcdef';
+  let data = '';
+  if (look === 'stipple') {
+    // Ordered dither: each cell is a dot or none, by an 8 x 8 Bayer threshold,
+    // so flat tone becomes an even weave and not a scatter.
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        data += v[r * cols + c] > (BAYER8[(r & 7) * 8 + (c & 7)] + 0.5) / 64 ? 'f' : '0';
+      }
+    }
+  } else {
+    const levels = look === 'grid' ? 4 : 15;
+    for (let k = 0; k < n; k++) data += HEX[Math.round((Math.round(v[k] * levels) / levels) * 15)];
+  }
+
+  const grid = { cols, rows, data, look, contrast };
+  if (options.invert === true) grid.invert = true;
+  if (cutout) grid.cutout = true;
+  return grid;
+}
+
+// Decodes an image file (PNG, JPEG, WebP, GIF, SVG) to something a canvas can
+// draw. An SVG, and anything createImageBitmap refuses, goes through a data:
+// URL, which the pages' img-src allows (blob: is not allowed).
+export async function decodeImage(blob) {
+  const svg = /svg/i.test(blob.type || '') || /\.svg$/i.test(blob.name || '');
+  if (!svg && typeof createImageBitmap === 'function') {
+    try {
+      return await createImageBitmap(blob);
+    } catch {
+      // Falls through to the image element.
+    }
+  }
+  const url = await new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(reader.error || new Error('The file could not be read'));
+    reader.readAsDataURL(blob);
+  });
+  const img = new Image();
+  img.decoding = 'async';
+  img.src = url;
+  await img.decode();
+  return img;
+}
+
+// The drawn size of a decoded image; an SVG without one is taken as square.
+export function imageSize(image) {
+  const w = image.naturalWidth || image.videoWidth || image.width || 0;
+  const h = image.naturalHeight || image.videoHeight || image.height || 0;
+  return w > 0 && h > 0 ? [w, h] : [1024, 1024];
+}
+
+let workCanvas = null;
+
+// Converts anything a canvas can draw. Only the part the grid samples is
+// drawn, at four pixels a cell, so a large picture costs one small drawImage.
+export function dotGridFromDrawable(image, options = {}) {
+  const [sw, sh] = imageSize(image);
+  const look = DOT_LOOKS.includes(options.look) ? options.look : 'halftone';
+  const g = dotGridGeometry(sw, sh, { ...options, look });
+  const W = g.cols * 4;
+  const H = Math.round(g.rows * g.rise * 4);
+  if (!workCanvas) workCanvas = document.createElement('canvas');
+  workCanvas.width = W;
+  workCanvas.height = H;
+  const ctx = workCanvas.getContext('2d', { willReadFrequently: true });
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  // The grid's window on the picture, mapped onto the whole work canvas. With
+  // 'contain' the window is larger than the picture and its margin stays clear.
+  const scale = 4 / g.step;
+  ctx.drawImage(image, 0, 0, sw, sh, -g.x0 * scale, -g.y0 * scale, sw * scale, sh * scale);
+  const pixels = ctx.getImageData(0, 0, W, H).data;
+  return dotGridFromPixels(pixels, W, H, { ...options, look, cols: g.cols, aspect: g.cols / (g.rows * g.rise), fit: 'cover' });
+}
+
+// Converts an image to a dot grid. `source` is a File or Blob, anything a
+// canvas can draw, or { data, width, height } of RGBA pixels.
+export async function convertImageToDotGrid(source, options = {}) {
+  if (source && source.data && source.width > 0 && source.height > 0) {
+    return dotGridFromPixels(source.data, source.width, source.height, options);
+  }
+  if (typeof Blob !== 'undefined' && source instanceof Blob) {
+    const image = await decodeImage(source);
+    try {
+      return dotGridFromDrawable(image, options);
+    } finally {
+      if (typeof image.close === 'function') image.close();
+    }
+  }
+  return dotGridFromDrawable(source, options);
+}
+
+// A grey landscape, as RGBA pixels: a sun over three ridges and their haze.
+// The standalone previews and the generator's self-test convert it.
+export function demoScenePixels(w, h) {
+  const data = new Uint8ClampedArray(w * h * 4);
+  const ridge = (u, k) =>
+    0.56 + 0.13 * k + 0.07 * Math.sin(u * (5.2 + 2.3 * k) + k * 1.9) + 0.035 * Math.sin(u * (13 + 5 * k) + k * 4.1);
+  for (let y = 0; y < h; y++) {
+    const fy = y / h;
+    for (let x = 0; x < w; x++) {
+      const fx = x / w;
+      const d = Math.hypot((fx - 0.68) * (w / h), fy - 0.3);
+      let tone = 0.3 + 0.5 * fy + 0.5 * Math.exp(-d * d * 9);
+      if (d < 0.105) tone = 1;
+      for (let k = 0; k < 3; k++) {
+        const top = ridge(fx, k);
+        if (fy > top) tone = 0.5 - 0.19 * k + 0.22 * Math.min(1, (fy - top) * 5);
+      }
+      const p = (y * w + x) * 4;
+      const value = Math.round(clamp(tone, 0, 1) * 255);
+      data[p] = data[p + 1] = data[p + 2] = value;
+      data[p + 3] = 255;
+    }
+  }
+  return data;
+}
+
+// ---- custom-image: a converted picture, one still frame -----------------------
+// Calls dot(x, y, r) for every dot of a grid laid over w x h: the grid covers
+// the area without stretching, and what falls outside is skipped. `light` says
+// the ink is the lighter of the two colors. The generator's SVG preview and
+// the canvas use the same dots.
+export function eachGridDot(grid, w, h, light, dot) {
+  const { cols, rows, data } = grid;
+  const hex = grid.look === 'halftone';
+  const rise = hex ? HEX_RISE : 1;
+  const p = Math.max(w / (cols - (hex ? 0.5 : 0)), h / (rows * rise));
+  const ox = (w - (cols + (hex ? 0.5 : 0)) * p) / 2;
+  const oy = (h - rows * rise * p) / 2;
+  const rmax = p * (hex ? 0.485 : grid.look === 'stipple' ? 0.36 : 0.45);
+  // Whether a light cell is a large dot: always for a cutout, whose cells are
+  // ink; otherwise when the ink is the light color. `invert` turns it over.
+  const lightIsInk = (grid.cutout === true || light) !== (grid.invert === true);
+  for (let r = 0; r < rows; r++) {
+    const y = oy + (r + 0.5) * rise * p;
+    if (y < -p || y > h + p) continue;
+    const x0 = ox + (hex && r & 1 ? p : p / 2);
+    const row = r * cols;
+    for (let c = 0; c < cols; c++) {
+      const x = x0 + c * p;
+      if (x < -p || x > w + p) continue;
+      const u = parseInt(data[row + c], 16) / 15;
+      const f = lightIsInk ? u : 1 - u;
+      if (f > 0.07) dot(x, y, rmax * f);
+    }
+  }
+}
+
+const stipSolid = (x, y, r) => stip(x, y, r, 1);
+
+function drawCustomImage(ctx, w, h, t, o, calm, a0, gain, light) {
+  const grid = sanitizeDotGrid(o && o.imageGrid);
+  if (!grid) return;
+  stipBegin(w, h, calm);
+  eachGridDot(grid, w, h, light, stipSolid);
+  stipFlush(ctx, a0, o.shape === 'square', gain);
+}
+
 const FIELDS = {
   topo: drawTopo,
   orbital: drawOrbital2d,
@@ -3324,16 +4779,25 @@ const FIELDS = {
   horizon: drawHorizon,
   lissajous: drawLissajous,
   spiral: drawSpiral,
+  aurora: drawAurora,
+  caustics: drawCaustics,
+  eclipse: drawEclipse,
+  pendulum: drawPendulum,
+  vortex: drawVortex,
+  flock: drawFlock,
+  quasicrystal: drawQuasicrystal,
+  rings: drawRings,
+  turing: drawTuring,
+  rain: drawRain,
+  'custom-image': drawCustomImage,
 };
 
-// Draws one frame of a style onto a canvas, sized for the screen it is on.
-export function renderArt(canvas, style, opts = {}) {
-  const [ctx, w, h] = fitCanvas(canvas);
+function renderArtWithContext(ctx, w, h, style, opts, inkOverride) {
   if (!w || !h || style === 'none') return;
   const draw = FIELDS[style];
   if (style !== 'mark' && !draw) return;
   ctx.save();
-  const ink = parseHex(opts.ink) || readInkVar();
+  const ink = inkOverride || parseHex(opts.ink) || '#000000';
   ctx.fillStyle = ink;
   const a0 = clamp(opts.alpha ?? 1, 0, 1);
   ctx.globalAlpha = a0;
@@ -3343,7 +4807,7 @@ export function renderArt(canvas, style, opts = {}) {
     const n = parseInt(ink.slice(1), 16);
     const lum = (0.2126 * (n >> 16) + 0.7152 * ((n >> 8) & 255) + 0.0722 * (n & 255)) / 255;
     ctx.beginPath();
-    draw(ctx, w, h, opts.t || 0, opts, opts.calm ? calmer(w, h) : ONE, a0, lum > 0.5 ? 0.88 : 1);
+    draw(ctx, w, h, opts.t || 0, opts, opts.calm ? calmer(w, h) : ONE, a0, lum > 0.5 ? 0.88 : 1, lum > 0.5);
     ctx.fill();
   } else {
     drawDotArt(ctx, w / 2, h / 2, Math.min(w, h) * 0.48, {
@@ -3357,84 +4821,196 @@ export function renderArt(canvas, style, opts = {}) {
   ctx.restore();
 }
 
+// Draws one frame of a style onto a canvas, sized for the screen it is on.
+export function renderArt(canvas, style, opts = {}) {
+  const maxDpr = opts.maxDpr ?? (opts.calm ? 2 : 3);
+  const [ctx, w, h] = fitCanvas(canvas, maxDpr);
+  if (!w || !h || style === 'none') return;
+  const ink = parseHex(opts.ink) || readInkVar(canvas);
+  renderArtWithContext(ctx, w, h, style, opts, ink);
+}
+
 export const renderMark = (canvas, opts = {}) => renderArt(canvas, 'mark', opts);
 export const renderOrbital = (canvas, opts = {}) => renderArt(canvas, 'orbital', opts);
 
-// Runs a style on a canvas and returns stop(). With motion 'still', reduced
-// motion or 'none', it draws one frame and runs no animation frame at all; it
-// draws again only on a resize or a light/dark change. In motion it draws at
-// about 25 fps and pauses while the tab is hidden or the canvas is off screen.
-// 'mark' in motion is the hero: its light follows the pointer.
-// A new ink or ground set by the page (not the system) needs stop() and a new
-// startLoop(), since nothing here watches the page's own style.
+// Runs a style on a canvas and returns stop() with { setInk, update, redraw, destroy }.
+// With motion 'still', reduced motion, 'none' or a converted picture, it draws
+// one frame and runs no animation frame at all; it draws again only on a resize
+// or a color change. In motion it draws at about 25 fps and pauses while the tab
+// is hidden or the canvas is off screen; with `rest` it also eases to a stop
+// that many seconds after the last pointer movement, and draws nothing until
+// the next. 'mark' in motion is the hero: its light follows the pointer.
 export function startLoop(canvas, style, opts = {}) {
   const reduce = matchMedia('(prefers-reduced-motion: reduce)');
   const dark = matchMedia('(prefers-color-scheme: dark)');
-  const t0 = performance.now();
-  let ink = readInkVar();
+  let curOpts = { ...opts };
+  let ink = parseHex(curOpts.ink) || readInkVar(canvas);
   let hero = null;
+  let rest = null;
+  let clock = 0; // seconds of motion drawn so far; it stands still at rest
+  let lastTick = 0;
+  const frameOpts = { ...curOpts, t: 0 };
 
-  const moving = () => opts.motion === 'gentle' && !reduce.matches && style !== 'none';
-  const at = (t) => renderArt(canvas, style, { ...opts, ink, t });
-  const now = () => (moving() ? (performance.now() - t0) / 1000 : 0);
-  const loop = ticker(canvas, FIELD_FRAME_MS, () => at(now()));
+  const resolveMaxDpr = () => curOpts.maxDpr ?? (curOpts.calm ? 2 : 3);
+  const moving = () =>
+    curOpts.motion === 'gentle' && !reduce.matches && style !== 'none' && style !== 'custom-image';
+  const now = () => (moving() ? clock : 0);
+
+  const surface = createSurface(canvas, resolveMaxDpr(), () => {
+    if (!hero) at(now(), false);
+  });
+
+  const at = (t, forceFit = false) => {
+    if (style === 'none') return;
+    if (!surface.prepare(forceFit)) return;
+    frameOpts.motion = curOpts.motion;
+    frameOpts.pattern = curOpts.pattern;
+    frameOpts.shape = curOpts.shape;
+    frameOpts.density = curOpts.density;
+    frameOpts.imageGrid = curOpts.imageGrid;
+    frameOpts.alpha = curOpts.alpha;
+    frameOpts.calm = curOpts.calm;
+    frameOpts.t = t;
+    renderArtWithContext(surface.ctx, surface.w, surface.h, style, frameOpts, ink);
+    surface.hasDrawn = true;
+  };
+
+  const loop = ticker(canvas, FIELD_FRAME_MS, (stamp) => {
+    const dt = lastTick ? Math.min((stamp - lastTick) / 1000, 0.1) : 0;
+    lastTick = stamp;
+    clock += dt * (rest ? rest.rate() : 1);
+    at(clock, false);
+    if (rest && rest.step(dt)) loop.stop();
+  });
+  const startField = () => {
+    lastTick = 0;
+    loop.start();
+  };
   const run = () => {
     loop.stop();
+    if (rest) {
+      rest.destroy();
+      rest = null;
+    }
     if (hero) {
       hero.destroy();
       hero = null;
     }
     if (!moving()) {
-      at(0);
+      at(0, true);
     } else if (style === 'mark') {
       hero = mountDotArtHero(canvas, {
-        pattern: opts.pattern,
-        shape: opts.shape,
-        density: opts.density,
+        pattern: curOpts.pattern,
+        shape: curOpts.shape,
+        density: curOpts.density,
         mode: 'idle',
-        trackPointer: opts.trackPointer !== false,
+        trackPointer: curOpts.trackPointer !== false,
+        ink: curOpts.ink,
+        maxDpr: resolveMaxDpr(),
+        rest: curOpts.rest,
       });
     } else {
-      at(now());
-      loop.start();
+      at(now(), true);
+      if (curOpts.rest > 0) rest = restGovernor(curOpts.rest, startField);
+      startField();
     }
   };
-  // The hero handles its own resize and theme changes.
-  const onResize = () => {
-    if (!hero) at(now());
-  };
   const onDark = () => {
-    ink = readInkVar();
-    if (!hero) at(now());
+    ink = parseHex(curOpts.ink) || readInkVar(canvas);
+    if (!hero) at(now(), false);
   };
 
   reduce.addEventListener('change', run);
   dark.addEventListener('change', onDark);
-  addEventListener('resize', onResize);
   run();
 
-  return function stop() {
+  function stop() {
     loop.stop();
+    if (rest) {
+      rest.destroy();
+      rest = null;
+    }
     if (hero) {
       hero.destroy();
       hero = null;
     }
+    surface.destroy();
     reduce.removeEventListener('change', run);
     dark.removeEventListener('change', onDark);
-    removeEventListener('resize', onResize);
+  }
+
+  stop.setInk = (nextInk) => {
+    const parsed = parseHex(nextInk);
+    const nextStateInk = parsed || null;
+    const nextResolved = parsed || readInkVar(canvas);
+    const prevStateInk = curOpts.ink ? parseHex(curOpts.ink) || null : null;
+    const prevInk = ink;
+    if (prevStateInk === nextStateInk && prevInk === nextResolved) return;
+    curOpts.ink = nextStateInk;
+    ink = nextResolved;
+    if (hero) {
+      hero.setInk(nextStateInk);
+    } else if (ink !== prevInk && style !== 'none') {
+      // A converted picture's dots depend on which color is the lighter one,
+      // so it is drawn again; every other style is only tinted.
+      if (style !== 'custom-image' && surface.tint(ink)) return;
+      at(now(), false);
+    }
   };
+
+  stop.update = (patch = {}) => {
+    const wasMoving = moving();
+    let motionChanged = false;
+    let trackChanged = false;
+    if (typeof patch.motion === 'string' && patch.motion !== curOpts.motion) {
+      curOpts.motion = patch.motion;
+      motionChanged = true;
+    }
+    if ('ink' in patch) curOpts.ink = parseHex(patch.ink) || null;
+    ink = curOpts.ink || readInkVar(canvas);
+    if (patch.pattern) curOpts.pattern = patch.pattern;
+    if (patch.shape) curOpts.shape = patch.shape;
+    if (typeof patch.density === 'number') curOpts.density = patch.density;
+    if ('imageGrid' in patch) curOpts.imageGrid = patch.imageGrid;
+    if ('alpha' in patch) curOpts.alpha = patch.alpha;
+    if ('calm' in patch) curOpts.calm = patch.calm;
+    if ('maxDpr' in patch) {
+      curOpts.maxDpr = patch.maxDpr;
+      surface.setMaxDpr(resolveMaxDpr());
+    }
+    if ('trackPointer' in patch && patch.trackPointer !== curOpts.trackPointer) {
+      curOpts.trackPointer = patch.trackPointer;
+      trackChanged = true;
+    }
+    if ((motionChanged && wasMoving !== moving()) || (trackChanged && hero)) {
+      run();
+      return;
+    }
+    if (hero) hero.update(patch);
+    else if (style !== 'none') at(now(), false);
+  };
+
+  stop.redraw = () => {
+    ink = parseHex(curOpts.ink) || readInkVar(canvas);
+    if (hero) hero.redraw();
+    else if (style !== 'none') at(now(), true);
+  };
+
+  stop.destroy = stop;
+
+  return stop;
 }
 
 // Runs a style on a canvas and returns a controller: setStyle(style),
-// setMotion('gentle' | 'still'), update(opts) and destroy(). An unknown style
-// draws nothing. Other options pass to startLoop as they are.
+// setMotion('gentle' | 'still'), setInk(ink), update(opts) and destroy().
 export function mount(canvas, initial = {}) {
   let opts = { style: 'mark', motion: 'gentle', ...initial };
   let stop = () => {};
+  const isValidStyle = (s) => s === 'custom-image' || ART_STYLES.includes(s);
   const run = () => {
     stop();
     const { style, ...rest } = opts;
-    stop = startLoop(canvas, ART_STYLES.includes(style) ? style : 'none', rest);
+    stop = startLoop(canvas, isValidStyle(style) ? style : 'none', rest);
   };
   run();
   return {
@@ -3445,6 +5021,10 @@ export function mount(canvas, initial = {}) {
     setMotion(motion) {
       opts = { ...opts, motion };
       run();
+    },
+    setInk(nextInk) {
+      opts = { ...opts, ink: parseHex(nextInk) || null };
+      if (typeof stop.setInk === 'function') stop.setInk(opts.ink);
     },
     update(patch) {
       opts = { ...opts, ...patch };
@@ -3457,8 +5037,9 @@ export function mount(canvas, initial = {}) {
   };
 }
 
-// The same functions for a classic script, which cannot import.
-window.AssDotArt = Object.freeze({
+// The same functions for a classic script, which cannot import. Outside a
+// browser (scripts/dot-art-gen.mjs) only the converter is used.
+if (typeof window !== 'undefined') window.AssDotArt = Object.freeze({
   TAU,
   HEIGHT,
   CLEFT,
@@ -3482,4 +5063,10 @@ window.AssDotArt = Object.freeze({
   renderMark,
   renderOrbital,
   startLoop,
+  DOT_LOOKS,
+  DOT_DENSITIES,
+  DOT_GRID_LIMITS,
+  sanitizeDotGrid,
+  dotGridFromPixels,
+  convertImageToDotGrid,
 });

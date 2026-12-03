@@ -3,8 +3,12 @@
 
 #include "chrome/browser/ass_sidebar/ass_chrome_web_delegate.h"
 
+#include <utility>
+
+#include "chrome/browser/file_select_helper.h"
 #include "components/input/native_web_keyboard_event.h"
 #include "components/zoom/zoom_controller.h"
+#include "content/public/browser/file_select_listener.h"
 #include "content/public/browser/web_contents.h"
 #include "third_party/blink/public/common/input/web_gesture_event.h"
 #include "third_party/blink/public/common/input/web_input_event.h"
@@ -55,6 +59,14 @@ bool AssChromeWebDelegate::HandleKeyboardEvent(
   }
   views::UnhandledKeyboardEventHandler handler;
   return handler.HandleKeyboardEvent(event, focus_manager_);
+}
+
+void AssChromeWebDelegate::RunFileChooser(
+    content::RenderFrameHost* render_frame_host,
+    scoped_refptr<content::FileSelectListener> listener,
+    const blink::mojom::FileChooserParams& params) {
+  FileSelectHelper::RunFileChooser(render_frame_host, std::move(listener),
+                                   params);
 }
 
 }  // namespace ass_sidebar

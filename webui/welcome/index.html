@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-surface="neutral">
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -26,9 +26,9 @@
       </header>
 
       <main class="body">
-        <div class="steps">
+        <div class="steps" data-dir="forward">
           <!-- 1. Welcome -->
-          <section class="step" id="step-1" aria-labelledby="h-1" data-active="true">
+          <section class="step" id="step-1" aria-labelledby="h-1" data-active="true" data-pos="active">
             <h1 id="h-1">Welcome to ass</h1>
             <p class="lede">A fast, quiet browser with your colors, your layout, and AI agents only when you ask for them. Pick a look to start. Everything here can be changed later in Settings.</p>
             <div class="group">
@@ -58,7 +58,7 @@
           </section>
 
           <!-- 2. Bring your data -->
-          <section class="step" id="step-2" aria-labelledby="h-2" inert>
+          <section class="step" id="step-2" aria-labelledby="h-2" data-pos="after" inert>
             <h1 id="h-2">Bring your data</h1>
             <p class="lede">Choose a browser installed on this Mac to import from. No browser's data is read until you press Import.</p>
             <div class="tiles" role="group" aria-label="Import from">
@@ -79,7 +79,7 @@
           </section>
 
           <!-- 3. Speed & Shield -->
-          <section class="step" id="step-3" aria-labelledby="h-3" inert>
+          <section class="step" id="step-3" aria-labelledby="h-3" data-pos="after" inert>
             <h1 id="h-3">Speed &amp; Native Shield</h1>
             <p class="lede">Shield level, sleeping tabs and copying. Each can be changed later in Settings.</p>
             <div class="sh-rows">
@@ -117,7 +117,7 @@
           </section>
 
           <!-- 4. Agents -->
-          <section class="step" id="step-4" aria-labelledby="h-4" inert>
+          <section class="step" id="step-4" aria-labelledby="h-4" data-pos="after" inert>
             <h1 id="h-4">Human + Local AI Agents</h1>
             <p class="lede">An AI agent on this Mac can work in tabs of its own while you watch. It stays off unless you turn it on.</p>
             <div class="choices two" role="radiogroup" aria-label="AI agents" id="agent-choice">

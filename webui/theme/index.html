@@ -1,13 +1,15 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-surface="neutral">
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="color-scheme" content="light dark">
     <title>Theme</title>
     <link rel="stylesheet" href="../tokens.css">
+    <link rel="stylesheet" href="../color-picker.css">
     <link rel="stylesheet" href="theme.css">
     <script src="../apply.js"></script>
+    <script src="../color-picker.js"></script>
     <script type="module" src="theme.js"></script>
   </head>
   <body>
@@ -44,51 +46,7 @@
         </section>
 
         <section class="sh-rows controls" aria-label="Theme settings">
-          <div class="sh-row">
-            <span class="sh-lab" id="lab-preset">Presets</span>
-            <div class="presets" role="group" aria-labelledby="lab-preset">
-              <button class="preset" type="button" data-preset="system" aria-pressed="false"><span class="sw auto" aria-hidden="true"></span>System</button>
-              <button class="preset" type="button" data-preset="ink" data-ink="#ffffff" data-ground="#000000" aria-pressed="false"><span class="sw" aria-hidden="true"></span>Ink</button>
-              <button class="preset" type="button" data-preset="paper" data-ink="#000000" data-ground="#ffffff" aria-pressed="false"><span class="sw" aria-hidden="true"></span>Paper</button>
-              <button class="preset" type="button" data-preset="blueprint" data-ink="#eef4ff" data-ground="#0a1628" aria-pressed="false"><span class="sw" aria-hidden="true"></span>Blueprint</button>
-              <button class="preset" type="button" data-preset="signal" data-ink="#ff8a6a" data-ground="#09090b" aria-pressed="false"><span class="sw" aria-hidden="true"></span>Signal</button>
-              <button class="preset" type="button" data-preset="moss" data-ink="#ddf3e4" data-ground="#0d1b14" aria-pressed="false"><span class="sw" aria-hidden="true"></span>Moss</button>
-              <button class="preset" type="button" data-preset="warm-paper" data-ink="#1a1714" data-ground="#f5efe6" aria-pressed="false"><span class="sw" aria-hidden="true"></span>Warm Paper</button>
-              <button class="preset" type="button" data-preset="graphite" data-ink="#f2f2f3" data-ground="#141416" aria-pressed="false"><span class="sw" aria-hidden="true"></span>Graphite</button>
-              <button class="preset" type="button" data-preset="espresso" data-ink="#f5e9dc" data-ground="#17110d" aria-pressed="false"><span class="sw" aria-hidden="true"></span>Espresso</button>
-              <button class="preset" type="button" data-preset="cobalt" data-ink="#0a1933" data-ground="#edf3ff" aria-pressed="false"><span class="sw" aria-hidden="true"></span>Cobalt</button>
-              <button class="preset" type="button" data-preset="terminal" data-ink="#7cff9b" data-ground="#07110a" aria-pressed="false"><span class="sw" aria-hidden="true"></span>Terminal</button>
-              <button class="preset" type="button" data-preset="plum" data-ink="#f7ebf9" data-ground="#180e1c" aria-pressed="false"><span class="sw" aria-hidden="true"></span>Plum</button>
-            </div>
-          </div>
-
-          <div class="sh-row">
-            <label class="sh-lab" for="ink-hex">Ink</label>
-            <div class="color-field">
-              <input class="picker" id="ink-pick" type="color" aria-label="Pick ink color" data-role="ink">
-              <input class="sh-input hex num" id="ink-hex" type="text" maxlength="7" spellcheck="false" autocomplete="off" data-role="ink">
-            </div>
-          </div>
-
-          <div class="sh-row">
-            <label class="sh-lab" for="ground-hex">Ground</label>
-            <div class="color-field">
-              <input class="picker" id="ground-pick" type="color" aria-label="Pick ground color" data-role="ground">
-              <input class="sh-input hex num" id="ground-hex" type="text" maxlength="7" spellcheck="false" autocomplete="off" data-role="ground">
-              <button class="sh-btn" id="swap" type="button">
-                <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 3v10M2.5 5l2-2 2 2M11.5 13V3M9.5 11l2 2 2-2"></path></svg>
-                Swap
-              </button>
-            </div>
-          </div>
-
-          <div class="sh-row">
-            <span class="sh-lab">Contrast</span>
-            <div class="sh-ctl">
-              <span class="contrast num" id="contrast" role="status" aria-live="polite">21.0 : 1 · Readable</span>
-              <span class="sh-dim">Pairs under 7.5 : 1 are refused</span>
-            </div>
-          </div>
+          <div id="color-studio-host"></div>
 
           <div class="sh-row">
             <span class="sh-lab" id="lab-pattern">Dot pattern</span>
@@ -144,6 +102,8 @@
         <div class="studio">
           <div class="preview">
             <div class="stage start-stage" aria-hidden="true">
+              <img class="start-photo" id="start-photo" alt="" hidden>
+              <div class="start-scrim" id="start-scrim" hidden></div>
               <canvas class="start-field" id="start-field" hidden></canvas>
               <div class="mini">
                 <span class="mini-clock num" id="mini-clock" hidden></span>
@@ -157,8 +117,61 @@
           <div class="sh-rows controls">
             <div class="sh-row top">
               <span class="sh-lab" id="lab-art">Artwork</span>
-              <!-- One button per entry of ART_CATALOG, built by theme.js. -->
-              <div class="arts" id="arts" role="group" aria-labelledby="lab-art"></div>
+              <div class="art-col">
+                <!-- One button per entry of ART_CATALOG, built by theme.js. -->
+                <div class="arts" id="arts" role="group" aria-labelledby="lab-art"></div>
+                <div class="picture">
+                  <div class="art-import">
+                    <input id="import-image-input" type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml" hidden>
+                    <button type="button" class="sh-btn" id="import-image-btn">
+                      <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.25" y="3" width="11.5" height="10" rx="1.8"></rect><circle cx="5.6" cy="6.4" r="1"></circle><path d="M2.8 11.5l3.2-3.2 2.4 2.4 2-1.9 2.8 2.7"></path></svg>
+                      <span id="import-image-label">Upload image…</span>
+                    </button>
+                    <button type="button" class="sh-btn" id="clear-custom-art" hidden>Remove</button>
+                    <span class="sh-dim" id="import-image-note" role="status" aria-live="polite">Use a picture of your own as the new tab background.</span>
+                  </div>
+                  <div class="picture-tools" id="picture-tools" hidden>
+                    <div class="picture-row">
+                      <span class="picture-lab" id="lab-picture-mode">Show as</span>
+                      <div class="sh-seg" role="group" aria-labelledby="lab-picture-mode" id="picture-mode">
+                        <button type="button" data-value="custom-image" aria-pressed="false">Dot style</button>
+                        <button type="button" data-value="custom-photo" aria-pressed="false">As is</button>
+                      </div>
+                    </div>
+                    <div class="picture-dots" id="picture-dots">
+                      <div class="picture-dots-in">
+                        <div class="picture-row">
+                          <span class="picture-lab" id="lab-picture-look">Look</span>
+                          <div class="sh-seg" role="group" aria-labelledby="lab-picture-look" id="picture-look">
+                            <button type="button" data-value="halftone" aria-pressed="false">Halftone</button>
+                            <button type="button" data-value="stipple" aria-pressed="false">Stipple</button>
+                            <button type="button" data-value="grid" aria-pressed="false">Grid</button>
+                          </div>
+                        </div>
+                        <div class="picture-row">
+                          <span class="picture-lab" id="lab-picture-density">Density</span>
+                          <div class="sh-seg" role="group" aria-labelledby="lab-picture-density" id="picture-density">
+                            <button type="button" data-value="airy" aria-pressed="false">Airy</button>
+                            <button type="button" data-value="balanced" aria-pressed="false">Balanced</button>
+                            <button type="button" data-value="fine" aria-pressed="false">Fine</button>
+                          </div>
+                        </div>
+                        <div class="picture-row">
+                          <label class="picture-lab" for="picture-contrast">Contrast</label>
+                          <div class="range-field">
+                            <input class="sh-range" id="picture-contrast" type="range" min="0" max="100" step="5" value="50">
+                            <output class="range-out num" id="picture-contrast-out" for="picture-contrast">0</output>
+                          </div>
+                        </div>
+                        <div class="picture-row">
+                          <span class="picture-lab" id="lab-picture-invert">Invert</span>
+                          <button class="switch" id="picture-invert" type="button" role="switch" aria-checked="false" aria-labelledby="lab-picture-invert"><span class="switch-thumb"></span></button>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
             </div>
 
             <div class="sh-row">

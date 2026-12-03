@@ -6,6 +6,8 @@
 // 'ass-settings-changed' (agent switch, scope, connections, approvals) and
 // 'ass-theme-changed'. ass.closeSelf closes this tab (no reply).
 
+import { mountDotArtHero } from '../dot-art.js';
+
 const live = typeof chrome !== 'undefined' && typeof chrome.send === 'function';
 const $ = (id) => document.getElementById(id);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -14,6 +16,13 @@ const send = (method, ...args) => assTheme.sendWithPromise(method, ...args);
 if (!live) {
   const tone = new URLSearchParams(location.search).get('tone');
   if (tone === 'light' || tone === 'dark') assTheme.apply({ ...assTheme.DEFAULT, tone });
+}
+
+const frame = document.querySelector('.sh-frame');
+if (frame && assTheme.isModal) {
+  frame.setAttribute('role', 'dialog');
+  frame.setAttribute('aria-modal', 'true');
+  frame.setAttribute('aria-labelledby', 'ag-title');
 }
 
 const el = (tag, className, text) => {
@@ -86,95 +95,36 @@ addEventListener('keydown', (e) => {
   closeSelf();
 });
 
-// ---- Orbital: flat concentric dot rings around a core dot -------------------
-// Ring i turns at speed `dir`, alternating direction. 'connected' turns at full
-// speed, 'listening' slowly, 'off' and reduced motion draw one still frame.
-const RINGS = [
-  { r: 0.2, count: 10, dir: 1, base: 2.4 },
-  { r: 0.38, count: 18, dir: -0.75, base: 2.2 },
-  { r: 0.56, count: 26, dir: 0.5, base: 1.9 },
-  { r: 0.76, count: 36, dir: -0.32, base: 1.6 },
-  { r: 0.96, count: 46, dir: 0.2, base: 1.3 },
-];
-const SPEED = { connected: 0.018, listening: 0.006, off: 0 };
-const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
-const orbital = {
-  canvas: $('orbital'),
-  state: 'off',
-  phase: 0,
-  raf: 0,
-};
-
-function drawOrbital() {
-  const { canvas, state } = orbital;
-  const rect = canvas.getBoundingClientRect();
-  const dpr = Math.max(1, Math.min(2, devicePixelRatio || 1));
-  const tw = Math.max(1, Math.round(rect.width * dpr));
-  const th = Math.max(1, Math.round(rect.height * dpr));
-  if (canvas.width !== tw || canvas.height !== th) {
-    canvas.width = tw;
-    canvas.height = th;
-  }
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return;
-  const w = canvas.width;
-  const h = canvas.height;
-  ctx.clearRect(0, 0, w, h);
-  ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--ink').trim();
-  const cx = w / 2;
-  const cy = h / 2;
-  const unit = Math.min(w, h) * 0.42;
-  const off = state === 'off';
-  const calm = state === 'listening';
-  for (const ring of RINGS) {
-    for (let i = 0; i < ring.count; i++) {
-      const a = (i / ring.count) * Math.PI * 2 + orbital.phase * ring.dir;
-      const wave = off ? 0.32 : 0.55 + 0.45 * Math.sin(a * 2 - orbital.phase * 2 * ring.dir);
-      const rad = ring.base * dpr * (off ? 0.6 : calm ? 0.55 + 0.3 * wave : 0.55 + 0.55 * wave);
-      ctx.globalAlpha = off ? 0.22 : calm ? 0.3 + 0.35 * wave : 0.28 + 0.72 * wave;
-      ctx.beginPath();
-      ctx.arc(cx + Math.cos(a) * ring.r * unit, cy + Math.sin(a) * ring.r * unit, rad, 0, Math.PI * 2);
-      ctx.fill();
-    }
-  }
-  ctx.globalAlpha = off ? 0.35 : 0.92;
-  ctx.beginPath();
-  ctx.arc(cx, cy, (state === 'connected' ? 5.5 : 4) * dpr, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.globalAlpha = 1;
-}
-
-function tickOrbital() {
-  orbital.phase += SPEED[orbital.state] || 0;
-  drawOrbital();
-  orbital.raf = requestAnimationFrame(tickOrbital);
-}
-
-function runOrbital() {
-  cancelAnimationFrame(orbital.raf);
-  orbital.raf = 0;
-  const moving = (SPEED[orbital.state] || 0) > 0 && !reducedMotion.matches && !document.hidden;
-  if (moving) orbital.raf = requestAnimationFrame(tickOrbital);
-  else drawOrbital();
-}
-
-function setOrbitalState(state) {
-  if (orbital.state === state) return;
-  orbital.state = state;
-  runOrbital();
-}
-
-reducedMotion.addEventListener('change', runOrbital);
-document.addEventListener('visibilitychange', runOrbital);
-new ResizeObserver(drawOrbital).observe(orbital.canvas);
-matchMedia('(prefers-color-scheme: dark)').addEventListener('change', drawOrbital);
-
+// ---- Canonical 96px dotted mark (11 across, honeycomb, round) ---------------
 const connections = () => (snap && Array.isArray(snap.connections) ? snap.connections : []);
 
 function presence() {
   if (!snap || !snap.agent_enabled) return 'off';
   return connections().some((c) => c.approved) ? 'connected' : 'listening';
 }
+
+const osDark = matchMedia('(prefers-color-scheme: dark)');
+const readInk = () =>
+  getComputedStyle(document.documentElement).getPropertyValue('--ink').trim() ||
+  (osDark.matches ? '#ffffff' : '#0a0a0a');
+
+let heroMode = presence() === 'connected' ? 'agent' : 'idle';
+const hero = mountDotArtHero($('orbital'), {
+  fixedDots: 11,
+  pattern: 'honeycomb',
+  shape: 'round',
+  ink: readInk(),
+  mode: heroMode,
+  trackPointer: false,
+});
+
+function syncHeroInk() {
+  const ink = readInk();
+  if (typeof hero.setInk === 'function') hero.setInk(ink);
+  else hero.update({ ink });
+}
+
+osDark.addEventListener('change', syncHeroInk);
 
 // ---- Drawing from the snapshot ----------------------------------------------
 function render() {
@@ -195,7 +145,11 @@ function render() {
   readout.dataset.state = state;
   readout.textContent =
     state === 'off' ? 'Off' : state === 'listening' ? 'Listening' : 'Working';
-  setOrbitalState(state);
+  const nextMode = state === 'connected' ? 'agent' : 'idle';
+  if (nextMode !== heroMode) {
+    heroMode = nextMode;
+    hero.update({ mode: heroMode });
+  }
 
   const first = conns.find((c) => c.approved);
   $('session-title').textContent = first
@@ -231,9 +185,13 @@ function renderClients(conns) {
   const body = $('clients-body');
   const rows = conns.map((c) => {
     const tr = el('tr');
+    const name = el('td', '', c.client_name || 'Unnamed client');
+    if (c.client_name) name.title = c.client_name;
+    const prog = el('td', '', c.peer_program || '—');
+    if (c.peer_program) prog.title = c.peer_program;
     tr.append(
-      el('td', '', c.client_name || 'Unnamed client'),
-      el('td', '', c.peer_program || '—'),
+      name,
+      prog,
       el('td', 'num', c.peer_pid ? String(c.peer_pid) : '—'),
       el('td', '', c.approved ? 'Approved' : c.pending_approval ? 'Waiting for you' : 'Not approved'),
     );
@@ -272,10 +230,12 @@ function renderLog() {
     const outcome = el('span', 'outcome', e.outcome || 'ok');
     outcome.dataset.ok = String(!e.outcome || e.outcome === 'ok');
     outcomeCell.append(outcome);
+    const tool = el('td', '', e.tool || '—');
+    if (e.tool) tool.title = e.tool;
     tr.append(
       time,
       el('td', 'num', e.agent_id ? String(e.agent_id) : '—'),
-      el('td', '', e.tool || '—'),
+      tool,
       el('td', 'num', e.tab ? String(e.tab) : '—'),
       addr,
       outcomeCell,
@@ -426,7 +386,7 @@ $('refresh').addEventListener('click', refreshLog);
 
 // ---- Start ------------------------------------------------------------------------
 const adoptTheme = (t) => {
-  if (assTheme.apply(t)) drawOrbital();
+  if (assTheme.apply(t)) syncHeroInk();
 };
 assTheme.addWebUIListener('ass-theme-changed', adoptTheme);
 assTheme.addWebUIListener('ass-settings-changed', (next) => {
@@ -436,7 +396,6 @@ assTheme.addWebUIListener('ass-settings-changed', (next) => {
 
 showClient('mcp');
 select(location.hash.slice(1), { hash: false });
-runOrbital();
 
 if (live) {
   send('ass.getTheme').then(adoptTheme, () => {});

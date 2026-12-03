@@ -12,20 +12,29 @@
 namespace ass_webui {
 namespace {
 
-base::DictValue SnapshotMenuItem(NSMenuItem* item) {
+base::DictValue SnapshotMenuItem(NSMenuItem* item, NSWindow* fallback_window) {
   base::DictValue dict;
   dict.Set("title", item.title ? base::SysNSStringToUTF8(item.title) : "");
   dict.Set("tag", static_cast<int>(item.tag));
   dict.Set("hidden", static_cast<bool>(item.isHidden));
-  dict.Set("enabled", static_cast<bool>(item.isEnabled));
+  BOOL enabled = item.isEnabled;
+  if (!item.hasSubmenu && !enabled && !item.target && fallback_window &&
+      [NSApp keyWindow] != fallback_window &&
+      item.action == @selector(commandDispatch:) &&
+      [fallback_window respondsToSelector:@selector(validateUserInterfaceItem:)]) {
+    enabled = [fallback_window validateUserInterfaceItem:item];
+  }
+  dict.Set("enabled", static_cast<bool>(enabled));
+  dict.Set("checked", item.state == NSControlStateValueOn);
   dict.Set("isSeparator", static_cast<bool>(item.isSeparatorItem));
   dict.Set("keyEquivalent",
            item.keyEquivalent ? base::SysNSStringToUTF8(item.keyEquivalent)
                               : "");
   if (item.hasSubmenu && item.submenu) {
+    [item.submenu update];
     base::ListValue children;
     for (NSMenuItem* sub in item.submenu.itemArray) {
-      children.Append(SnapshotMenuItem(sub));
+      children.Append(SnapshotMenuItem(sub, fallback_window));
     }
     dict.Set("submenu", std::move(children));
   }
@@ -34,15 +43,16 @@ base::DictValue SnapshotMenuItem(NSMenuItem* item) {
 
 }  // namespace
 
-base::ListValue SnapshotMacMainMenu() {
+base::ListValue SnapshotMacMainMenu(gfx::NativeWindow fallback_window) {
   base::ListValue out;
   @autoreleasepool {
     NSMenu* main_menu = [NSApp mainMenu];
     if (!main_menu) {
       return out;
     }
+    NSWindow* ns_win = fallback_window.GetNativeNSWindow();
     for (NSMenuItem* item in main_menu.itemArray) {
-      out.Append(SnapshotMenuItem(item));
+      out.Append(SnapshotMenuItem(item, ns_win));
     }
   }
   return out;

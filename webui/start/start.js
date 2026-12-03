@@ -11,9 +11,23 @@
 // field, opens the browser's command bar; '/' brings the keyboard to the field.
 //
 // A standalone preview (no browser behind it) takes ?tone=light|dark,
-// ?art=<any id in ART_CATALOG>, ?motion=gentle|still, ?clock=1 and ?links=0.
+// ?art=<any id in ART_CATALOG, custom-image or custom-photo>,
+// ?look=halftone|stipple|grid, ?motion=gentle|still, ?clock=1 and ?links=0.
+// The two custom styles show a built-in test scene there.
+//
+// The art moves while the pointer does and for ART_REST_S after; then it eases
+// to a stop and nothing is drawn until the pointer moves again. A converted
+// picture ('custom-image') is one frame, and a picture shown as it is
+// ('custom-photo') is an <img>, so neither runs a frame at rest.
 
-import { startLoop, ART_STYLES, ART_BACKDROP } from '../dot-art.js';
+import {
+  startLoop,
+  ART_STYLES,
+  ART_BACKDROP,
+  DOT_BACKDROP_ASPECT,
+  demoScenePixels,
+  dotGridFromPixels,
+} from '../dot-art.js';
 
 const live = typeof chrome !== 'undefined' && typeof chrome.send === 'function';
 const $ = (id) => document.getElementById(id);
@@ -28,52 +42,172 @@ if (!live) {
 }
 
 // ---- Preferences ------------------------------------------------------------
+const ART_REST_S = 8;
 const DEFAULT_PREFS = Object.freeze({
   art_style: 'mark',
   art_motion: 'gentle',
   show_clock: false,
   show_shortcuts: true,
+  image_grid: null,
+  image_data_url: null,
 });
 
-const checkedPrefs = (p) => ({
-  art_style: ART_STYLES.includes(p && p.art_style) ? p.art_style : DEFAULT_PREFS.art_style,
-  art_motion: p && p.art_motion === 'still' ? 'still' : 'gentle',
-  show_clock: p && typeof p.show_clock === 'boolean' ? p.show_clock : DEFAULT_PREFS.show_clock,
-  show_shortcuts:
-    p && typeof p.show_shortcuts === 'boolean' ? p.show_shortcuts : DEFAULT_PREFS.show_shortcuts,
-});
+// A picture style without its picture falls back: the photo to its dots, the
+// dots to the mark.
+const checkedPrefs = (p) => {
+  const image_grid = assTheme.sanitizeImageGrid(p && (p.image_grid || p.imageGrid));
+  const image_data_url = assTheme.sanitizeImageDataUrl(p && p.image_data_url);
+  let art_style = p && p.art_style;
+  if (art_style === 'custom-photo' && !image_data_url) art_style = 'custom-image';
+  if (art_style === 'custom-image' && !image_grid) art_style = DEFAULT_PREFS.art_style;
+  if (art_style !== 'custom-photo' && art_style !== 'custom-image' && !ART_STYLES.includes(art_style)) {
+    art_style = DEFAULT_PREFS.art_style;
+  }
+  return {
+    art_style,
+    art_motion: p && p.art_motion === 'still' ? 'still' : 'gentle',
+    show_clock: p && typeof p.show_clock === 'boolean' ? p.show_clock : DEFAULT_PREFS.show_clock,
+    show_shortcuts:
+      p && typeof p.show_shortcuts === 'boolean' ? p.show_shortcuts : DEFAULT_PREFS.show_shortcuts,
+    image_grid,
+    image_data_url,
+  };
+};
 
-const previewPrefs = () => ({
-  art_style: params.get('art') || DEFAULT_PREFS.art_style,
-  art_motion: params.get('motion') || DEFAULT_PREFS.art_motion,
-  show_clock: params.get('clock') === '1',
-  show_shortcuts: params.get('links') !== '0',
-});
+// The test scene a standalone preview shows for the two picture styles.
+function previewPicture(style) {
+  const w = 640;
+  const h = 400;
+  const pixels = demoScenePixels(w, h);
+  if (style === 'custom-image') {
+    const look = params.get('look') || 'halftone';
+    return { image_grid: dotGridFromPixels(pixels, w, h, { look, density: 'fine', aspect: DOT_BACKDROP_ASPECT }) };
+  }
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  canvas.getContext('2d').putImageData(new ImageData(pixels, w, h), 0, 0);
+  return { image_data_url: canvas.toDataURL('image/png') };
+}
+
+const previewPrefs = () => {
+  const art_style = params.get('art') || DEFAULT_PREFS.art_style;
+  return {
+    art_style,
+    art_motion: params.get('motion') || DEFAULT_PREFS.art_motion,
+    show_clock: params.get('clock') === '1',
+    show_shortcuts: params.get('links') !== '0',
+    ...(art_style === 'custom-image' || art_style === 'custom-photo' ? previewPicture(art_style) : null),
+  };
+};
+
+// The photo is up to 750,000 characters, so it is compared as a string and
+// never serialized again.
+const samePrefs = (a, b) =>
+  a.art_style === b.art_style &&
+  a.art_motion === b.art_motion &&
+  a.show_clock === b.show_clock &&
+  a.show_shortcuts === b.show_shortcuts &&
+  a.image_data_url === b.image_data_url &&
+  JSON.stringify(a.image_grid) === JSON.stringify(b.image_grid);
 
 let prefs = null;
 
 // ---- Art --------------------------------------------------------------------
 let stopArt = () => {};
-let artKey = '';
+let artSpecKey = '';
+let artInk = '';
+
+const resolvedThemeInk = () => {
+  const t = assTheme.current;
+  if (!t.colors && t.tone === 'system') return null;
+  return getComputedStyle(document.documentElement).getPropertyValue('--ink').trim() || null;
+};
+
+// A picture shown as it is: an <img> over the page, under the scrim. It fades
+// in once decoded; one that cannot be decoded gives way to the next style.
+const photo = $('photo');
+let photoUrl = null;
+function showPhoto(url) {
+  body.toggleAttribute('data-photo', Boolean(url));
+  $('scrim').hidden = !url;
+  if (url === photoUrl) return;
+  photoUrl = url;
+  photo.removeAttribute('data-shown');
+  photo.hidden = !url;
+  if (!url) {
+    photo.removeAttribute('src');
+    return;
+  }
+  photo.decoding = 'async';
+  photo.src = url;
+  photo.decode().then(
+    () => {
+      if (photoUrl === url) photo.setAttribute('data-shown', '');
+    },
+    () => {
+      if (photoUrl === url) applyPrefs({ ...prefs, image_data_url: null });
+    },
+  );
+}
 
 // Restarts the art only when what it draws changed, so its motion runs on.
 function drawArt() {
   const style = prefs.art_style;
+  const isPhoto = style === 'custom-photo';
+  showPhoto(isPhoto ? prefs.image_data_url : null);
+  if (isPhoto) {
+    if (artSpecKey === 'photo') return;
+    artSpecKey = 'photo';
+    stopArt();
+    stopArt = () => {};
+    $('hero').hidden = true;
+    $('field').hidden = true;
+    return;
+  }
   const t = assTheme.current;
-  const opts = { motion: prefs.art_motion, pattern: t.pattern, shape: t.shape, density: t.density };
-  const ink = getComputedStyle(document.documentElement).getPropertyValue('--ink').trim();
-  const key = JSON.stringify([style, opts, ink, body.hasAttribute('data-clock')]);
-  if (key === artKey) return;
-  artKey = key;
+  const isMark = style === 'mark';
+  const opts = {
+    motion: prefs.art_motion,
+    rest: ART_REST_S,
+    pattern: isMark ? 'honeycomb' : t.pattern,
+    shape: isMark ? 'round' : t.shape,
+    density: t.density,
+    imageGrid: style === 'custom-image' ? prefs.image_grid : null,
+  };
+  const ink = resolvedThemeInk();
+  const specKey = JSON.stringify([
+    style,
+    opts.motion,
+    opts.pattern,
+    opts.shape,
+    isMark ? opts.density : null,
+    isMark && body.hasAttribute('data-clock'),
+    opts.imageGrid,
+  ]);
+  if (specKey === artSpecKey) {
+    if (ink === artInk) return;
+    artInk = ink;
+    if (typeof stopArt.setInk === 'function') {
+      stopArt.setInk(ink);
+      return;
+    }
+    if (typeof stopArt.update === 'function') {
+      stopArt.update({ ink });
+      return;
+    }
+  }
+  artSpecKey = specKey;
+  artInk = ink;
   stopArt();
   stopArt = () => {};
   const hero = $('hero');
   const field = $('field');
   // Shown before starting, so each canvas is measured at its real size.
-  hero.hidden = style !== 'mark';
-  field.hidden = style === 'mark' || style === 'none';
-  if (style === 'mark') stopArt = startLoop(hero, 'mark', opts);
-  else if (style !== 'none') stopArt = startLoop(field, style, { ...opts, ...ART_BACKDROP });
+  hero.hidden = !isMark;
+  field.hidden = isMark || style === 'none';
+  if (isMark) stopArt = startLoop(hero, 'mark', { ...opts, ink });
+  else if (style !== 'none') stopArt = startLoop(field, style, { ...opts, ink, ...ART_BACKDROP });
 }
 
 // ---- Clock ------------------------------------------------------------------
@@ -90,30 +224,42 @@ function tick() {
   const now = new Date();
   const parts = timeFormat.formatToParts(now);
   const part = (type) => (parts.find((p) => p.type === type) || { value: '' }).value;
+  const hourIdx = parts.findIndex((p) => p.type === 'hour');
+  const sepPart = hourIdx >= 0 ? parts.slice(hourIdx + 1).find((p) => p.type === 'literal') : null;
+  const sep = (sepPart && sepPart.value) || part('literal') || ':';
   const time = $('clock-time');
-  time.textContent = part('hour') + ':' + part('minute');
+  time.textContent = part('hour') + sep + part('minute');
   time.dateTime = two(now.getHours()) + ':' + two(now.getMinutes());
   $('clock-date').textContent = dateFormat.format(now);
 }
 
+function syncClockTimer() {
+  clearInterval(clockTimer);
+  clockTimer = 0;
+  if (prefs && prefs.show_clock) {
+    tick();
+    if (!document.hidden) clockTimer = setInterval(tick, 15000);
+  }
+}
+
 function applyPrefs(next) {
   const p = checkedPrefs(next);
-  if (prefs && JSON.stringify(p) === JSON.stringify(prefs)) return;
+  if (prefs && samePrefs(p, prefs)) return;
   prefs = p;
   $('clock').hidden = !p.show_clock;
   body.toggleAttribute('data-clock', p.show_clock);
-  clearInterval(clockTimer);
-  if (p.show_clock) {
-    tick();
-    clockTimer = setInterval(tick, 15000);
-  }
+  syncClockTimer();
   $('extras').hidden = !p.show_shortcuts;
   drawArt();
 }
 
 // ---- Theme ------------------------------------------------------------------
+let lastServerTheme = null;
 const applyTheme = (next) => {
-  if (assTheme.apply(next) && prefs) drawArt();
+  if (assTheme.apply(next)) {
+    lastServerTheme = next;
+    if (prefs) drawArt();
+  }
 };
 
 // ---- The field ----------------------------------------------------------------
@@ -217,7 +363,7 @@ const ENGINES = {
 };
 
 const PAGES = [
-  { page: 'theme', title: 'Theme & Artwork', words: 'colors dots art appearance customize start page' },
+  { page: 'theme', title: 'Theme & Artwork', words: 'colors dots art appearance customize start page background image photo wallpaper' },
   { page: 'settings', title: 'Settings', words: 'preferences options search engine' },
   { page: 'agents', title: 'AI Agents', words: 'mcp automation agent' },
   { page: 'history', title: 'History', words: 'browsing recent visited' },
@@ -456,7 +602,7 @@ const isOpen = () => !panel.hidden;
 // The list never runs past the bottom of the window; past that it scrolls.
 function fitPanel() {
   const room = innerHeight - wrap.getBoundingClientRect().bottom - 24;
-  panel.style.setProperty('--room', Math.max(140, Math.min(440, room)) + 'px');
+  panel.style.setProperty('--room', Math.max(72, Math.min(440, room)) + 'px');
 }
 
 function closePanel() {
@@ -583,6 +729,13 @@ q.addEventListener('blur', closePanel);
 addEventListener('resize', () => {
   if (isOpen()) fitPanel();
 });
+addEventListener(
+  'scroll',
+  () => {
+    if (isOpen()) fitPanel();
+  },
+  { passive: true },
+);
 
 q.addEventListener('keydown', (e) => {
   if (e.isComposing) return;
@@ -653,6 +806,25 @@ document.addEventListener('keydown', (e) => {
 
 // ---- Start --------------------------------------------------------------------
 assTheme.addWebUIListener('ass-theme-changed', applyTheme);
+assTheme.addWebUIListener('ass-theme-blend', (blend) => {
+  if (!blend || blend.clear) {
+    assTheme.clearLiveBlend(lastServerTheme);
+    const restoredInk = resolvedThemeInk();
+    artInk = restoredInk;
+    if (typeof stopArt.setInk === 'function') {
+      stopArt.setInk(restoredInk);
+    }
+    return;
+  }
+  if (typeof blend.ink !== 'string' || typeof blend.ground !== 'string') return;
+  assTheme.applyLiveBlend(blend);
+  if (blend.ink !== artInk) {
+    artInk = blend.ink;
+    if (typeof stopArt.setInk === 'function') {
+      stopArt.setInk(blend.ink);
+    }
+  }
+});
 // Art, motion, clock and shortcuts changed on the Theme page apply at once.
 assTheme.addWebUIListener('ass-start-prefs-changed', applyPrefs);
 
@@ -662,10 +834,10 @@ const loadPrefs = () =>
     : Promise.resolve(applyPrefs(previewPrefs()));
 const loadTheme = () => assTheme.sendWithPromise('ass.getTheme').then(applyTheme, () => {});
 
-// The page shows once both have answered, or after 400 ms at most.
+// The page shows once both have answered, or after 80 ms at most.
 Promise.race([
   Promise.all([loadTheme(), loadPrefs()]),
-  new Promise((resolve) => setTimeout(resolve, 400)),
+  new Promise((resolve) => setTimeout(resolve, 80)),
 ]).then(() => {
   if (!prefs) applyPrefs(DEFAULT_PREFS);
   body.setAttribute('data-ready', '');
@@ -680,7 +852,19 @@ if (live) {
 
 // Preferences changed on the Theme page reach this tab when it comes back.
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden || !prefs) return;
-  if (prefs.show_clock) tick();
+  if (document.hidden) {
+    clearInterval(clockTimer);
+    clockTimer = 0;
+    return;
+  }
+  if (!prefs) return;
+  syncClockTimer();
   if (live) assTheme.sendWithPromise('ass.getStartPrefs').then(applyPrefs, () => {});
+});
+addEventListener('pagehide', () => {
+  clearInterval(clockTimer);
+  clockTimer = 0;
+});
+addEventListener('pageshow', (e) => {
+  if (e.persisted && !document.hidden && prefs) syncClockTimer();
 });

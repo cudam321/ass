@@ -5,12 +5,14 @@
 #define CHROME_BROWSER_ASS_WEBUI_ASS_MENU_MAC_H_
 
 #include "base/values.h"
+#include "ui/gfx/native_ui_types.h"
 
 namespace ass_webui {
 
 // Returns a snapshot of the live macOS NSApp.mainMenu hierarchy (top-level
 // menus and submenus with titles, tags, visibility, and key equivalents).
-base::ListValue SnapshotMacMainMenu();
+base::ListValue SnapshotMacMainMenu(
+    gfx::NativeWindow fallback_window = gfx::NativeWindow());
 
 }  // namespace ass_webui
 

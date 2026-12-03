@@ -6,23 +6,192 @@
 //! resolves `409 Conflict` automatically via deterministic LWW merge + re-encrypt
 //! + retry. Zero external HTTP crates.
 
+use crate::argon2::{Argon2Params, derive_key_argon2id};
 use crate::crypto::{b64_decode, b64_encode, open, random_bytes, seal, zeroize_bytes};
 use crate::state::SyncState;
-use crate::vault::{MAX_VAULT_BYTES, PutRequest, VAULT_FORMAT, VaultEnvelope};
+use crate::vault::{
+    KDF_ARGON2ID, MAX_VAULT_BYTES, PutRequest, VAULT_FORMAT, VAULT_FORMAT_V2, VaultEnvelope,
+};
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv6Addr, TcpStream};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const CIPHER_NAME: &str = "chacha20-poly1305-rfc8439";
 const AAD_PREFIX: &[u8] = b"ass-sync-vault-v1";
+const AAD_PREFIX_V2: &[u8] = b"ass-sync-vault-v2";
+const AAD_PREFIX_V2_WRAP: &[u8] = b"ass-sync-vault-v2-wrap";
 const MAX_CONFLICT_RETRIES: usize = 4;
 const MAX_RESPONSE_BYTES: usize = MAX_VAULT_BYTES + 65_536;
 
+/// Vault v2 Argon2id key-wrapping metadata (authenticated via AEAD AAD).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VaultV2WrapMeta {
+    pub salt_b64: String,
+    pub params: Argon2Params,
+    pub wrapped_key_nonce_b64: String,
+    pub wrapped_key_b64: String,
+}
+
+fn wrap_key_aad(salt_b64: &str, params: Argon2Params) -> Vec<u8> {
+    let mut aad = Vec::with_capacity(96);
+    aad.extend_from_slice(AAD_PREFIX_V2_WRAP);
+    aad.push(0);
+    aad.extend_from_slice(&VAULT_FORMAT_V2.to_le_bytes());
+    append_len_prefixed(&mut aad, KDF_ARGON2ID.as_bytes());
+    append_len_prefixed(&mut aad, salt_b64.as_bytes());
+    aad.extend_from_slice(&params.memory_kib.to_le_bytes());
+    aad.extend_from_slice(&params.iterations.to_le_bytes());
+    aad.extend_from_slice(&params.parallelism.to_le_bytes());
+    aad
+}
+
+/// Wraps a random 256-bit vault key with a KEK derived from `passphrase` via RFC 9106 Argon2id.
+pub fn wrap_vault_key_v2(
+    vault_key: &[u8; 32],
+    passphrase: &[u8],
+    params: Argon2Params,
+) -> Result<VaultV2WrapMeta, SyncError> {
+    params.validate().map_err(SyncError::Crypto)?;
+    let salt = random_bytes::<16>().map_err(SyncError::Io)?;
+    let salt_b64 = b64_encode(&salt);
+    let mut kek = derive_key_argon2id(passphrase, &salt, params).map_err(SyncError::Crypto)?;
+    let nonce = random_bytes::<12>().map_err(SyncError::Io)?;
+    let aad = wrap_key_aad(&salt_b64, params);
+    let wrapped = seal(&kek, &nonce, &aad, vault_key);
+    zeroize_bytes(&mut kek);
+    Ok(VaultV2WrapMeta {
+        salt_b64,
+        params,
+        wrapped_key_nonce_b64: b64_encode(&nonce),
+        wrapped_key_b64: b64_encode(&wrapped),
+    })
+}
+
+/// Unwraps the random 256-bit vault key from a Vault v2 envelope using `passphrase` via Argon2id.
+pub fn unwrap_vault_key_v2(env: &VaultEnvelope, passphrase: &[u8]) -> Result<[u8; 32], SyncError> {
+    if env.format != VAULT_FORMAT_V2 {
+        return Err(SyncError::Crypto("not a v2 vault envelope"));
+    }
+    env.validate().map_err(SyncError::Crypto)?;
+    let salt_b64 = env
+        .salt_b64
+        .as_deref()
+        .ok_or(SyncError::Crypto("missing v2 salt_b64"))?;
+    let salt = b64_decode(salt_b64).map_err(SyncError::Crypto)?;
+    let params = Argon2Params {
+        memory_kib: env
+            .kdf_memory_kib
+            .ok_or(SyncError::Crypto("missing kdf_memory_kib"))?,
+        iterations: env
+            .kdf_iterations
+            .ok_or(SyncError::Crypto("missing kdf_iterations"))?,
+        parallelism: env
+            .kdf_parallelism
+            .ok_or(SyncError::Crypto("missing kdf_parallelism"))?,
+    };
+    let mut kek = derive_key_argon2id(passphrase, &salt, params).map_err(SyncError::Crypto)?;
+    let nonce_vec = b64_decode(
+        env.wrapped_key_nonce_b64
+            .as_deref()
+            .ok_or(SyncError::Crypto("missing wrapped_key_nonce_b64"))?,
+    )
+    .map_err(SyncError::Crypto)?;
+    let nonce: [u8; 12] = nonce_vec
+        .try_into()
+        .map_err(|_| SyncError::Crypto("invalid wrapped_key_nonce_b64"))?;
+    let wrapped = b64_decode(
+        env.wrapped_key_b64
+            .as_deref()
+            .ok_or(SyncError::Crypto("missing wrapped_key_b64"))?,
+    )
+    .map_err(SyncError::Crypto)?;
+    let aad = wrap_key_aad(salt_b64, params);
+    let mut unwrapped = open(&kek, &nonce, &aad, &wrapped).map_err(SyncError::Crypto)?;
+    zeroize_bytes(&mut kek);
+    if unwrapped.len() != 32 {
+        zeroize_bytes(&mut unwrapped);
+        return Err(SyncError::Crypto("invalid unwrapped vault key length"));
+    }
+    let mut vault_key = [0u8; 32];
+    vault_key.copy_from_slice(&unwrapped);
+    zeroize_bytes(&mut unwrapped);
+    Ok(vault_key)
+}
+
+/// Encrypts `state` into a Vault v2 envelope under `vault_key` with authenticated Argon2id wrap metadata.
+pub fn seal_state_v2(
+    state: &SyncState,
+    vault_key: &[u8; 32],
+    target_rev: u64,
+    device_id: &str,
+    wrap_meta: &VaultV2WrapMeta,
+) -> Result<VaultEnvelope, SyncError> {
+    state.validate().map_err(SyncError::Codec)?;
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
+    let nonce = random_bytes::<12>().map_err(SyncError::Io)?;
+    let mut plaintext = serde_json::to_vec(state).map_err(|e| SyncError::Codec(e.to_string()))?;
+    let mut env = VaultEnvelope {
+        format: VAULT_FORMAT_V2,
+        revision: target_rev,
+        updated_ms: now_ms,
+        device_id: device_id.to_owned(),
+        cipher: CIPHER_NAME.to_owned(),
+        salt_b64: Some(wrap_meta.salt_b64.clone()),
+        kdf_iterations: Some(wrap_meta.params.iterations),
+        kdf: Some(KDF_ARGON2ID.to_owned()),
+        kdf_memory_kib: Some(wrap_meta.params.memory_kib),
+        kdf_parallelism: Some(wrap_meta.params.parallelism),
+        wrapped_key_nonce_b64: Some(wrap_meta.wrapped_key_nonce_b64.clone()),
+        wrapped_key_b64: Some(wrap_meta.wrapped_key_b64.clone()),
+        nonce_b64: b64_encode(&nonce),
+        ciphertext_b64: String::new(),
+    };
+    let aad = envelope_aad(&env);
+    let sealed = seal(vault_key, &nonce, &aad, &plaintext);
+    zeroize_bytes(&mut plaintext);
+    env.ciphertext_b64 = b64_encode(&sealed);
+    env.validate().map_err(SyncError::Crypto)?;
+    Ok(env)
+}
+
+/// Decrypts and validates a Vault v1 or Vault v2 envelope given its 256-bit `vault_key`.
+pub fn open_state_with_key(
+    env: &VaultEnvelope,
+    vault_key: &[u8; 32],
+) -> Result<SyncState, SyncError> {
+    if env.format != VAULT_FORMAT && env.format != VAULT_FORMAT_V2 {
+        return Err(SyncError::Crypto("unsupported vault format"));
+    }
+    if env.cipher != CIPHER_NAME {
+        return Err(SyncError::Crypto("unsupported cipher"));
+    }
+    env.validate().map_err(SyncError::Crypto)?;
+    let nonce_vec = b64_decode(&env.nonce_b64).map_err(SyncError::Crypto)?;
+    let nonce: [u8; 12] = nonce_vec
+        .try_into()
+        .map_err(|_| SyncError::Crypto("invalid nonce length"))?;
+    let sealed = b64_decode(&env.ciphertext_b64).map_err(SyncError::Crypto)?;
+    let aad = envelope_aad(env);
+    let mut pt = open(vault_key, &nonce, &aad, &sealed).map_err(SyncError::Crypto)?;
+    let parsed: Result<SyncState, _> = serde_json::from_slice(&pt);
+    zeroize_bytes(&mut pt);
+    let state = parsed.map_err(|e| SyncError::Codec(e.to_string()))?;
+    state.validate().map_err(SyncError::Codec)?;
+    Ok(state)
+}
+
 /// Builds canonical, length-prefixed AEAD Additional Authenticated Data binding all
-/// `VaultEnvelope` metadata fields (including optional KDF salt and iteration count).
+/// `VaultEnvelope` metadata fields (v1 PBKDF2 or v2 Argon2id + wrapped vault key).
 pub fn envelope_aad(env: &VaultEnvelope) -> Vec<u8> {
-    let mut aad = Vec::with_capacity(128);
-    aad.extend_from_slice(AAD_PREFIX);
+    let mut aad = Vec::with_capacity(256);
+    if env.format == VAULT_FORMAT_V2 {
+        aad.extend_from_slice(AAD_PREFIX_V2);
+    } else {
+        aad.extend_from_slice(AAD_PREFIX);
+    }
     aad.push(0);
     aad.extend_from_slice(&env.format.to_le_bytes());
     aad.extend_from_slice(&env.revision.to_le_bytes());
@@ -42,6 +211,22 @@ pub fn envelope_aad(env: &VaultEnvelope) -> Vec<u8> {
             aad.extend_from_slice(&iters.to_le_bytes());
         }
         None => aad.push(0),
+    }
+    if env.format == VAULT_FORMAT_V2 {
+        append_len_prefixed(&mut aad, env.kdf.as_deref().unwrap_or("").as_bytes());
+        aad.extend_from_slice(&env.kdf_memory_kib.unwrap_or(0).to_le_bytes());
+        aad.extend_from_slice(&env.kdf_parallelism.unwrap_or(0).to_le_bytes());
+        append_len_prefixed(
+            &mut aad,
+            env.wrapped_key_nonce_b64
+                .as_deref()
+                .unwrap_or("")
+                .as_bytes(),
+        );
+        append_len_prefixed(
+            &mut aad,
+            env.wrapped_key_b64.as_deref().unwrap_or("").as_bytes(),
+        );
     }
     aad
 }
@@ -382,6 +567,11 @@ impl SyncClient {
             cipher: CIPHER_NAME.to_owned(),
             salt_b64: self.salt_b64.clone(),
             kdf_iterations: self.kdf_iterations,
+            kdf: None,
+            kdf_memory_kib: None,
+            kdf_parallelism: None,
+            wrapped_key_nonce_b64: None,
+            wrapped_key_b64: None,
             nonce_b64: b64_encode(&nonce),
             ciphertext_b64: String::new(),
         };
@@ -550,6 +740,11 @@ mod tests {
             cipher: CIPHER_NAME.into(),
             salt_b64: None,
             kdf_iterations: None,
+            kdf: None,
+            kdf_memory_kib: None,
+            kdf_parallelism: None,
+            wrapped_key_nonce_b64: None,
+            wrapped_key_b64: None,
             nonce_b64: b64_encode(&nonce),
             ciphertext_b64: String::new(),
         };

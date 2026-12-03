@@ -435,6 +435,11 @@ fn sync_resolves_409_conflict_automatically() {
         cipher: CIPHER_NAME.into(),
         salt_b64: Some(b64_encode(TEST_409_SALT.as_bytes())),
         kdf_iterations: Some(600_000),
+        kdf: None,
+        kdf_memory_kib: None,
+        kdf_parallelism: None,
+        wrapped_key_nonce_b64: None,
+        wrapped_key_b64: None,
         nonce_b64: b64_encode(&nonce),
         ciphertext_b64: String::new(),
     };

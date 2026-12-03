@@ -87,7 +87,7 @@ if (live) send('ass.getTheme').then(adoptTheme, () => {});
 const text = (v) => (typeof v === 'string' && v.trim() ? v.trim() : null);
 const PLATFORM_NAMES = { mac: 'macOS', macos: 'macOS', darwin: 'macOS' };
 
-let info = { ass: null, chromium: null, platform: null };
+let info = { ass: null, chromium: null, platform: null, trust: null };
 
 function showInfo(r) {
   const o = r && typeof r === 'object' ? r : {};
@@ -96,14 +96,18 @@ function showInfo(r) {
   const os = text(o.platform);
   const osName = os ? PLATFORM_NAMES[os.toLowerCase()] || os : null;
   const arch = text(o.arch);
+  const crs = o.mtc && Number(o.mtc.crsVersion) > 0 ? `Trust store v${Number(o.mtc.crsVersion)}` : null;
+  const trustLabel = ['Quantum-safe', crs].filter(Boolean).join(' · ');
   info = {
     ass: version ? (channel ? `${version} (${channel})` : version) : null,
     chromium: text(o.chromiumVersion),
     platform: [osName, arch].filter(Boolean).join(' · ') || null,
+    trust: trustLabel || 'Dual PQ',
   };
   $('v-ass').textContent = info.ass || '—';
   $('v-chromium').textContent = info.chromium || '—';
   $('v-platform').textContent = info.platform || '—';
+  $('v-trust').textContent = info.trust;
   $('v-license').textContent = text(o.license) || 'BSD-3-Clause';
 }
 
@@ -144,6 +148,7 @@ $('copy-diag').addEventListener('click', async () => {
     `ass ${info.ass || 'unknown'}`,
     `Chromium ${info.chromium || 'unknown'}`,
     `Platform ${info.platform || 'unknown'}`,
+    `Trust ${info.trust || 'unknown'}`,
   ].join('\n');
   let ok = false;
   try {

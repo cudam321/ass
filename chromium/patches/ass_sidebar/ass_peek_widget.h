@@ -12,6 +12,7 @@
 #include "base/memory/weak_ptr.h"
 #include "base/scoped_observation.h"
 #include "base/time/time.h"
+#include "base/timer/timer.h"
 #include "chrome/browser/ass_sidebar/ass_popup_helpers.h"
 #include "chrome/browser/ass_sidebar/ass_sidebar_view.h"
 #include "components/favicon/core/favicon_driver.h"
@@ -36,17 +37,19 @@ class BrowserWindowInterface;
 class Profile;
 
 namespace content {
+class FileSelectListener;
 class RenderFrameHost;
 class WebContents;
-}  // namespace content
+} // namespace content
 
 namespace views {
 class Button;
 class Label;
 class MenuRunner;
+class ViewDecoration;
 class WebView;
 class Widget;
-}  // namespace views
+} // namespace views
 
 namespace ass_sidebar {
 
@@ -69,31 +72,29 @@ class AssPeekWidget : public content::WebContentsObserver,
                       public ui::AcceleratorTarget,
                       public ui::SimpleMenuModel::Delegate,
                       public favicon::FaviconDriverObserver {
- public:
-  static void ShowForBrowser(BrowserWindowInterface* browser,
-                             views::View* contents_container,
-                             const GURL& url);
-  static content::WebContents* ShowAdoptedForBrowser(
-      BrowserWindowInterface* browser,
-      std::unique_ptr<content::WebContents> adopted_contents,
-      const GURL& target_url);
-  static void ShowFloatingExternalUrl(Profile* profile, const GURL& url);
-  static void CloseForBrowser(BrowserWindowInterface* browser);
+public:
+  static void ShowForBrowser(BrowserWindowInterface *browser,
+                             views::View *contents_container, const GURL &url);
+  static content::WebContents *
+  ShowAdoptedForBrowser(BrowserWindowInterface *browser,
+                        std::unique_ptr<content::WebContents> adopted_contents,
+                        const GURL &target_url);
+  static void ShowFloatingExternalUrl(Profile *profile, const GURL &url);
+  static void CloseForBrowser(BrowserWindowInterface *browser);
   static void CloseFloating();
-  static bool IsOpenForBrowser(BrowserWindowInterface* browser);
-  static void RegisterBrowserAnchor(BrowserWindowInterface* browser,
-                                    views::View* contents_container);
-  static void UnregisterBrowserAnchor(BrowserWindowInterface* browser);
+  static bool IsOpenForBrowser(BrowserWindowInterface *browser);
+  static void RegisterBrowserAnchor(BrowserWindowInterface *browser,
+                                    views::View *contents_container);
+  static void UnregisterBrowserAnchor(BrowserWindowInterface *browser);
 
-  AssPeekWidget(BrowserWindowInterface* browser,
-                Profile* profile,
-                views::View* contents_container,
-                const GURL& url,
-                std::unique_ptr<content::WebContents> adopted_contents = nullptr);
+  AssPeekWidget(
+      BrowserWindowInterface *browser, Profile *profile,
+      views::View *contents_container, const GURL &url,
+      std::unique_ptr<content::WebContents> adopted_contents = nullptr);
   ~AssPeekWidget() override;
 
-  AssPeekWidget(const AssPeekWidget&) = delete;
-  AssPeekWidget& operator=(const AssPeekWidget&) = delete;
+  AssPeekWidget(const AssPeekWidget &) = delete;
+  AssPeekWidget &operator=(const AssPeekWidget &) = delete;
 
   void PromoteToTab();
   void PromoteToSplitView();
@@ -105,34 +106,36 @@ class AssPeekWidget : public content::WebContentsObserver,
 
   // content::WebContentsObserver:
   void RenderViewReady() override;
-  void DidFinishNavigation(
-      content::NavigationHandle* navigation_handle) override;
+  void
+  DidFinishNavigation(content::NavigationHandle *navigation_handle) override;
   void DidFirstVisuallyNonEmptyPaint() override;
   void LoadProgressChanged(double progress) override;
 
   // content::WebContentsDelegate:
-  content::KeyboardEventProcessingResult PreHandleKeyboardEvent(
-      content::WebContents* source,
-      const input::NativeWebKeyboardEvent& event) override;
-  bool HandleKeyboardEvent(
-      content::WebContents* source,
-      const input::NativeWebKeyboardEvent& event) override;
-  content::WebContents* OpenURLFromTab(
-      content::WebContents* source,
-      const content::OpenURLParams& params,
-      base::OnceCallback<void(content::NavigationHandle&)>
-          navigation_handle_callback) override;
-  void CloseContents(content::WebContents* source) override;
+  content::KeyboardEventProcessingResult
+  PreHandleKeyboardEvent(content::WebContents *source,
+                         const input::NativeWebKeyboardEvent &event) override;
+  bool HandleKeyboardEvent(content::WebContents *source,
+                           const input::NativeWebKeyboardEvent &event) override;
+  content::WebContents *
+  OpenURLFromTab(content::WebContents *source,
+                 const content::OpenURLParams &params,
+                 base::OnceCallback<void(content::NavigationHandle &)>
+                     navigation_handle_callback) override;
+  void CloseContents(content::WebContents *source) override;
+  void RunFileChooser(content::RenderFrameHost *render_frame_host,
+                      scoped_refptr<content::FileSelectListener> listener,
+                      const blink::mojom::FileChooserParams &params) override;
 
   // views::ViewObserver:
-  void OnViewBoundsChanged(views::View* observed_view) override;
-  void OnViewIsDeleting(views::View* observed_view) override;
+  void OnViewBoundsChanged(views::View *observed_view) override;
+  void OnViewIsDeleting(views::View *observed_view) override;
 
   // views::WidgetObserver:
-  void OnWidgetDestroying(views::Widget* widget) override;
+  void OnWidgetDestroying(views::Widget *widget) override;
 
   // ui::AcceleratorTarget:
-  bool AcceleratorPressed(const ui::Accelerator& accelerator) override;
+  bool AcceleratorPressed(const ui::Accelerator &accelerator) override;
   bool CanHandleAccelerators() const override;
 
   // ui::SimpleMenuModel::Delegate:
@@ -140,22 +143,22 @@ class AssPeekWidget : public content::WebContentsObserver,
   void ExecuteCommand(int command_id, int event_flags) override;
 
   // favicon::FaviconDriverObserver:
-  void OnFaviconUpdated(favicon::FaviconDriver* favicon_driver,
+  void OnFaviconUpdated(favicon::FaviconDriver *favicon_driver,
                         NotificationIconType notification_icon_type,
-                        const GURL& icon_url,
-                        bool icon_url_changed,
-                        const gfx::Image& image) override;
+                        const GURL &icon_url, bool icon_url_changed,
+                        const gfx::Image &image) override;
 
- private:
-  void InitWidget(const GURL& url,
+private:
+  void InitWidget(const GURL &url,
                   std::unique_ptr<content::WebContents> adopted_contents);
   void PromoteInternal(bool in_split);
   void OpenSpaceSelectorMenu();
   void RefreshSpaceButtonLabel();
-  void AttachAndObserveFavicon(content::WebContents* wc);
+  void AttachAndObserveFavicon(content::WebContents *wc);
   void ApplyWebBackground();
   void SyncBoundsToContainer();
   void UpdateUrlBar();
+  void FinishDismiss();
 
   raw_ptr<BrowserWindowInterface> browser_;
   raw_ptr<Profile> profile_;
@@ -168,6 +171,7 @@ class AssPeekWidget : public content::WebContentsObserver,
   std::unique_ptr<content::WebContents> peek_contents_;
 
   raw_ptr<views::View> card_view_ = nullptr;
+  std::unique_ptr<views::ViewDecoration> card_shadow_;
   raw_ptr<views::View> actions_view_ = nullptr;
   raw_ptr<views::Button> space_btn_ = nullptr;
   raw_ptr<views::Label> url_label_ = nullptr;
@@ -180,6 +184,7 @@ class AssPeekWidget : public content::WebContentsObserver,
   std::unique_ptr<views::MenuRunner> space_menu_runner_;
 
   AssPopupRevealHelper reveal_helper_;
+  base::OneShotTimer close_timer_;
   bool closing_ = false;
   views::UnhandledKeyboardEventHandler unhandled_keyboard_event_handler_;
   base::ScopedObservation<favicon::FaviconDriver,
@@ -199,42 +204,41 @@ class PeekAltClickTracker
     : public content::WebContentsObserver,
       public content::RenderWidgetHostObserver,
       public content::RenderWidgetHost::InputEventObserver {
- public:
-  explicit PeekAltClickTracker(BrowserWindowInterface* browser);
+public:
+  explicit PeekAltClickTracker(BrowserWindowInterface *browser);
   ~PeekAltClickTracker() override;
 
-  PeekAltClickTracker(const PeekAltClickTracker&) = delete;
-  PeekAltClickTracker& operator=(const PeekAltClickTracker&) = delete;
+  PeekAltClickTracker(const PeekAltClickTracker &) = delete;
+  PeekAltClickTracker &operator=(const PeekAltClickTracker &) = delete;
 
-  void OnTargetURLUpdated(content::WebContents* source, const GURL& url);
-  bool ShouldInterceptDownload(const GURL& url);
-  bool ShouldInterceptOpenUrl(content::WebContents* source,
-                              const GURL& url,
+  void OnTargetURLUpdated(content::WebContents *source, const GURL &url);
+  bool ShouldInterceptDownload(const GURL &url);
+  bool ShouldInterceptOpenUrl(content::WebContents *source, const GURL &url,
                               WindowOpenDisposition disposition,
                               ui::PageTransition transition);
-  content::WebContents* MaybeInterceptNewContents(
-      content::WebContents* source,
-      std::unique_ptr<content::WebContents>& new_contents,
-      const GURL& target_url,
-      WindowOpenDisposition disposition,
-      bool user_gesture);
+  content::WebContents *
+  MaybeInterceptNewContents(content::WebContents *source,
+                            std::unique_ptr<content::WebContents> &new_contents,
+                            const GURL &target_url,
+                            WindowOpenDisposition disposition,
+                            bool user_gesture);
 
   // content::WebContentsObserver:
-  void RenderFrameHostChanged(content::RenderFrameHost* old_host,
-                              content::RenderFrameHost* new_host) override;
+  void RenderFrameHostChanged(content::RenderFrameHost *old_host,
+                              content::RenderFrameHost *new_host) override;
   void WebContentsDestroyed() override;
 
   // content::RenderWidgetHostObserver:
-  void RenderWidgetHostDestroyed(content::RenderWidgetHost* host) override;
+  void RenderWidgetHostDestroyed(content::RenderWidgetHost *host) override;
 
   // content::RenderWidgetHost::InputEventObserver:
-  void OnInputEvent(const content::RenderWidgetHost& host,
-                    const blink::WebInputEvent& event,
+  void OnInputEvent(const content::RenderWidgetHost &host,
+                    const blink::WebInputEvent &event,
                     InputEventSource source) override;
 
- private:
+private:
   void ObserveCurrentRwh();
-  void PostShowPeek(const GURL& url);
+  void PostShowPeek(const GURL &url);
   bool IsPeekEnabled() const;
 
   raw_ptr<BrowserWindowInterface> browser_;
@@ -254,6 +258,6 @@ class PeekAltClickTracker
   base::WeakPtrFactory<PeekAltClickTracker> weak_factory_{this};
 };
 
-}  // namespace ass_sidebar
+} // namespace ass_sidebar
 
-#endif  // CHROME_BROWSER_ASS_SIDEBAR_ASS_PEEK_WIDGET_H_
+#endif // CHROME_BROWSER_ASS_SIDEBAR_ASS_PEEK_WIDGET_H_

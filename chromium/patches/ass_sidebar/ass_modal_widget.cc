@@ -12,24 +12,31 @@
 #include "base/functional/bind.h"
 #include "base/no_destructor.h"
 #include "base/task/single_thread_task_runner.h"
+#include "build/build_config.h"
+#include "chrome/browser/ass_sidebar/ass_peek_mac.h"
 #include "chrome/browser/ass_sidebar/ass_sidebar_view.h"
 #include "chrome/browser/ass_webui/ass_webui_controller.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "content/public/browser/web_contents.h"
+#include "third_party/skia/include/core/SkClipOp.h"
 #include "third_party/skia/include/core/SkColor.h"
+#include "third_party/skia/include/core/SkRRect.h"
 #include "ui/compositor/layer.h"
 #include "ui/events/event.h"
 #include "ui/events/keycodes/keyboard_codes.h"
+#include "ui/gfx/canvas.h"
 #include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/geometry/rounded_corners_f.h"
 #include "ui/native_theme/native_theme.h"
 #include "ui/views/background.h"
 #include "ui/views/border.h"
+#include "ui/views/controls/native/native_view_host.h"
 #include "ui/views/controls/webview/webview.h"
 #include "ui/views/focus/focus_manager.h"
 #include "ui/views/layout/fill_layout.h"
 #include "ui/views/view.h"
+#include "ui/views/view_decoration.h"
 #include "ui/views/widget/widget.h"
 #include "url/gurl.h"
 
@@ -51,12 +58,30 @@ class ModalScrimView : public views::View {
                  SkColor scrim_color,
                  int max_card_w,
                  int max_card_h,
+                 float card_radius,
+                 bool dark,
                  bool dismiss_on_scrim)
       : owner_(owner),
+        scrim_color_(scrim_color),
         max_card_w_(max_card_w),
         max_card_h_(max_card_h),
-        dismiss_on_scrim_(dismiss_on_scrim) {
-    SetBackground(views::CreateSolidBackground(scrim_color));
+        card_radius_(card_radius),
+        dark_(dark),
+        dismiss_on_scrim_(dismiss_on_scrim) {}
+
+  void OnPaint(gfx::Canvas* canvas) override {
+    canvas->Save();
+    if (!children().empty()) {
+      const gfx::Rect cb = children().front()->bounds();
+      if (!cb.IsEmpty()) {
+        SkRRect rrect = SkRRect::MakeRectXY(
+            SkRect::MakeXYWH(cb.x(), cb.y(), cb.width(), cb.height()),
+            card_radius_, card_radius_);
+        canvas->sk_canvas()->clipRRect(rrect, SkClipOp::kDifference, true);
+      }
+    }
+    canvas->DrawColor(scrim_color_);
+    canvas->Restore();
   }
 
   void Layout(PassKey) override {
@@ -71,6 +96,12 @@ class ModalScrimView : public views::View {
     const int card_x = (width() - card_w) / 2;
     const int card_y = (height() - card_h) / 2;
     card->SetBounds(card_x, card_y, card_w, card_h);
+#if BUILDFLAG(IS_MAC)
+    if (views::Widget* w = GetWidget()) {
+      InstallMacLiquidGlass(w->GetNativeWindow(), card->bounds(), card_radius_,
+                            dark_);
+    }
+#endif
   }
 
   bool OnMousePressed(const ui::MouseEvent& event) override {
@@ -88,8 +119,11 @@ class ModalScrimView : public views::View {
 
  private:
   raw_ptr<AssModalWidget> owner_;
+  SkColor scrim_color_;
   int max_card_w_;
   int max_card_h_;
+  float card_radius_;
+  bool dark_;
   bool dismiss_on_scrim_;
 };
 
@@ -107,6 +141,13 @@ void AssModalWidget::ShowForBrowser(BrowserWindowInterface* browser,
   if (auto it = map.find(browser);
       it != map.end() && it->second && it->second->host() == host &&
       query.empty()) {
+    if ((base::TimeTicks::Now() - it->second->opened_at_) <
+        base::Milliseconds(250)) {
+      if (it->second->widget_) {
+        it->second->widget_->Activate();
+      }
+      return;
+    }
     map.erase(it);
     return;
   }
@@ -129,7 +170,10 @@ AssModalWidget::AssModalWidget(BrowserWindowInterface* browser,
                                views::View* anchor_view,
                                const std::string& host,
                                const std::string& query)
-    : browser_(browser), anchor_view_(anchor_view), host_(host) {
+    : browser_(browser),
+      anchor_view_(anchor_view),
+      host_(host),
+      opened_at_(base::TimeTicks::Now()) {
   anchor_observation_.Observe(anchor_view_);
   InitWidget(host, query);
 }
@@ -138,9 +182,15 @@ AssModalWidget::~AssModalWidget() {
   closing_ = true;
   reveal_helper_.Reset();
   anchor_observation_.Reset();
+  card_shadow_.reset();
   if (web_view_) {
+    if (content::WebContents* wc = web_view_->GetWebContents()) {
+      wc->SetDelegate(nullptr);
+    }
     web_view_->SetWebContents(nullptr);
+    web_view_ = nullptr;
   }
+  card_view_ = nullptr;
   Observe(nullptr);
   if (widget_) {
     if (views::FocusManager* fm = widget_->GetFocusManager()) {
@@ -174,8 +224,8 @@ void AssModalWidget::InitWidget(const std::string& host,
   const bool system_dark =
       ui::NativeTheme::GetInstanceForNativeUi()->preferred_color_scheme() ==
       ui::NativeTheme::PreferredColorScheme::kDark;
-  const SidebarPalette palette =
-      SidebarPalette::FromPrefsAndTheme(profile->GetPrefs(), system_dark);
+  const SidebarPalette palette = SidebarPalette::Neutral(
+      profile->GetPrefs(), system_dark, profile->IsOffTheRecord());
 
   const bool is_welcome = (host == "welcome");
   const bool is_about = (host == "about");
@@ -183,23 +233,36 @@ void AssModalWidget::InitWidget(const std::string& host,
   const int max_w =
       is_about ? 440 : (is_welcome ? 880 : (is_library ? 1060 : 1040));
   const int max_h = is_about ? 480 : (is_welcome ? 640 : 720);
-  const SkColor scrim_color = SkColorSetA(palette.ground, 138);
+  const float card_r = static_cast<float>(std::max(14, palette.radius + 4));
+  const SkColor scrim_color = SkColorSetA(palette.ground, 118);
   auto root = std::make_unique<ModalScrimView>(
-      this, scrim_color, max_w, max_h, /*dismiss_on_scrim=*/!is_welcome);
+      this, scrim_color, max_w, max_h, card_r, palette.dark,
+      /*dismiss_on_scrim=*/!is_welcome);
 
   auto card = std::make_unique<views::View>();
   card->SetPaintToLayer();
   card->layer()->SetFillsBoundsOpaquely(false);
-  const float card_r = static_cast<float>(std::max(12, palette.radius + 4));
   card->layer()->SetRoundedCornerRadius(gfx::RoundedCornersF(card_r));
   card->layer()->SetIsFastRoundedCorner(true);
+#if BUILDFLAG(IS_MAC)
+  card->SetBackground(views::CreateRoundedRectBackground(
+      SkColorSetA(palette.page, palette.dark ? 54 : 96), card_r));
+#else
   card->SetBackground(views::CreateRoundedRectBackground(palette.page, card_r));
   card->SetBorder(views::CreateRoundedRectBorder(1, card_r, palette.line));
+#endif
 
   auto wv = std::make_unique<views::WebView>(profile);
+  if (wv->holder()) {
+    const float inner_r = std::max(1.0f, card_r - 1.0f);
+    wv->holder()->SetNativeViewCornerRadii(gfx::RoundedCornersF(inner_r));
+  }
   web_view_ = card->AddChildView(std::move(wv));
   card->SetLayoutManager(std::make_unique<views::FillLayout>());
-  root->AddChildView(std::move(card));
+  card_view_ = root->AddChildView(std::move(card));
+  card_shadow_ = std::make_unique<views::ViewDecoration>(card_view_);
+  card_shadow_->SetShadow(/*elevation=*/16);
+  card_shadow_->SetRoundedCornerRadius(static_cast<int>(card_r));
 
   content::WebContents* wc = web_view_->GetWebContents();
   web_delegate_.set_focus_manager(widget_->GetFocusManager());
@@ -222,7 +285,9 @@ void AssModalWidget::InitWidget(const std::string& host,
   }
   SyncBoundsToAnchor();
   widget_->LayoutRootViewIfNecessary();
-  reveal_helper_.Prepare(root_ptr, anchor_view_->GetWidget());
+  RevealConfig reveal_cfg;
+  reveal_cfg.duration = base::Milliseconds(180);
+  reveal_helper_.Prepare(root_ptr, anchor_view_->GetWidget(), reveal_cfg);
 
   std::string url = "chrome://ass-" + host + "/?modal=1";
   if (!query.empty()) {
@@ -234,8 +299,8 @@ void AssModalWidget::InitWidget(const std::string& host,
       url += "&" + query;
     }
   }
-  web_view_->LoadInitialURL(GURL(url));
   ApplyWebBackground();
+  web_view_->LoadInitialURL(GURL(url));
 
   if (views::FocusManager* fm = widget_->GetFocusManager()) {
     fm->RegisterAccelerator(
@@ -253,15 +318,20 @@ void AssModalWidget::ApplyWebBackground() {
   if (!web_view_) {
     return;
   }
-  Profile* profile = browser_ ? browser_->GetProfile() : nullptr;
-  const bool system_dark =
-      ui::NativeTheme::GetInstanceForNativeUi()->preferred_color_scheme() ==
-      ui::NativeTheme::PreferredColorScheme::kDark;
-  const SidebarPalette palette = SidebarPalette::FromPrefsAndTheme(
-      profile ? profile->GetPrefs() : nullptr, system_dark);
   if (content::WebContents* wc = web_view_->GetWebContents()) {
     AssChromeWebDelegate::LockZoom(wc);
+#if BUILDFLAG(IS_MAC)
+    ApplyWebContentsBackground(wc, SK_ColorTRANSPARENT);
+#else
+    Profile* profile = browser_ ? browser_->GetProfile() : nullptr;
+    const bool system_dark =
+        ui::NativeTheme::GetInstanceForNativeUi()->preferred_color_scheme() ==
+        ui::NativeTheme::PreferredColorScheme::kDark;
+    const SidebarPalette palette = SidebarPalette::Neutral(
+        profile ? profile->GetPrefs() : nullptr, system_dark,
+        profile && profile->IsOffTheRecord());
     ApplyWebContentsBackground(wc, palette.page);
+#endif
   }
 }
 
@@ -314,6 +384,17 @@ void AssModalWidget::OnViewIsDeleting(views::View*) {
 
 void AssModalWidget::OnWidgetDestroying(views::Widget*) {
   widget_observation_.Reset();
+  reveal_helper_.Reset();
+  card_shadow_.reset();
+  if (web_view_) {
+    if (content::WebContents* wc = web_view_->GetWebContents()) {
+      wc->SetDelegate(nullptr);
+    }
+    web_view_->SetWebContents(nullptr);
+    web_view_ = nullptr;
+  }
+  card_view_ = nullptr;
+  Observe(nullptr);
   if (!closing_) {
     PostDismiss();
   }

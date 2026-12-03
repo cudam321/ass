@@ -89,6 +89,8 @@ EXPECTED_SOURCES="
   $PATCH_ROOT/ass_sidebar/ass_popup_helpers.cc
   $PATCH_ROOT/ass_sidebar/ass_wheel_monitor_mac.h
   $PATCH_ROOT/ass_sidebar/ass_wheel_monitor_mac.mm
+  $PATCH_ROOT/ass_sidebar/ass_zoom_hud_widget.h
+  $PATCH_ROOT/ass_sidebar/ass_zoom_hud_widget.cc
   $PATCH_ROOT/ass_webui/BUILD.gn
   $PATCH_ROOT/ass_webui/gen_assets.py
   $PATCH_ROOT/ass_webui/ass_chrome_handler.h
@@ -102,10 +104,19 @@ EXPECTED_SOURCES="
   $PATCH_ROOT/ass_webui/ass_menu_mac.mm
   $PATCH_ROOT/ass_webui/ass_pages_handler.h
   $PATCH_ROOT/ass_webui/ass_pages_handler.cc
+  $PATCH_ROOT/ass_webui/ass_pq_sign_main.cc
+  $PATCH_ROOT/ass_webui/ass_pq_throttle.h
+  $PATCH_ROOT/ass_webui/ass_pq_throttle.cc
+  $PATCH_ROOT/ass_webui/ass_pq_updater.h
+  $PATCH_ROOT/ass_webui/ass_pq_updater.cc
   $PATCH_ROOT/ass_webui/ass_shield_throttle.h
   $PATCH_ROOT/ass_webui/ass_shield_throttle.cc
+  $PATCH_ROOT/ass_webui/ass_spaces_menu_mac.h
+  $PATCH_ROOT/ass_webui/ass_spaces_menu_mac.mm
   $PATCH_ROOT/ass_webui/ass_spaces_store.h
   $PATCH_ROOT/ass_webui/ass_spaces_store.cc
+  $PATCH_ROOT/ass_webui/ass_sync_service.h
+  $PATCH_ROOT/ass_webui/ass_sync_service.cc
   $PATCH_ROOT/ass_webui/ass_theme_manager.h
   $PATCH_ROOT/ass_webui/ass_theme_manager.cc
   $PATCH_ROOT/ass_webui/ass_webui_common.h
@@ -115,6 +126,8 @@ EXPECTED_SOURCES="
   $REPO_ROOT/webui/tokens.css
   $REPO_ROOT/webui/dot-art.js
   $REPO_ROOT/webui/apply.js
+  $REPO_ROOT/webui/color-picker.css
+  $REPO_ROOT/webui/color-picker.js
   $REPO_ROOT/webui/icons/chrome.svg
   $REPO_ROOT/webui/icons/safari.svg
   $REPO_ROOT/webui/icons/dia.svg
@@ -262,6 +275,8 @@ EXPECTED_DESTS="
   $CHROMIUM_SRC/chrome/browser/ass_sidebar/ass_popup_helpers.cc
   $CHROMIUM_SRC/chrome/browser/ass_sidebar/ass_wheel_monitor_mac.h
   $CHROMIUM_SRC/chrome/browser/ass_sidebar/ass_wheel_monitor_mac.mm
+  $CHROMIUM_SRC/chrome/browser/ass_sidebar/ass_zoom_hud_widget.h
+  $CHROMIUM_SRC/chrome/browser/ass_sidebar/ass_zoom_hud_widget.cc
   $CHROMIUM_SRC/chrome/browser/ass_webui/BUILD.gn
   $CHROMIUM_SRC/chrome/browser/ass_webui/gen_assets.py
   $CHROMIUM_SRC/chrome/browser/ass_webui/ass_chrome_handler.h
@@ -275,10 +290,19 @@ EXPECTED_DESTS="
   $CHROMIUM_SRC/chrome/browser/ass_webui/ass_menu_mac.mm
   $CHROMIUM_SRC/chrome/browser/ass_webui/ass_pages_handler.h
   $CHROMIUM_SRC/chrome/browser/ass_webui/ass_pages_handler.cc
+  $CHROMIUM_SRC/chrome/browser/ass_webui/ass_pq_sign_main.cc
+  $CHROMIUM_SRC/chrome/browser/ass_webui/ass_pq_throttle.h
+  $CHROMIUM_SRC/chrome/browser/ass_webui/ass_pq_throttle.cc
+  $CHROMIUM_SRC/chrome/browser/ass_webui/ass_pq_updater.h
+  $CHROMIUM_SRC/chrome/browser/ass_webui/ass_pq_updater.cc
   $CHROMIUM_SRC/chrome/browser/ass_webui/ass_shield_throttle.h
   $CHROMIUM_SRC/chrome/browser/ass_webui/ass_shield_throttle.cc
+  $CHROMIUM_SRC/chrome/browser/ass_webui/ass_spaces_menu_mac.h
+  $CHROMIUM_SRC/chrome/browser/ass_webui/ass_spaces_menu_mac.mm
   $CHROMIUM_SRC/chrome/browser/ass_webui/ass_spaces_store.h
   $CHROMIUM_SRC/chrome/browser/ass_webui/ass_spaces_store.cc
+  $CHROMIUM_SRC/chrome/browser/ass_webui/ass_sync_service.h
+  $CHROMIUM_SRC/chrome/browser/ass_webui/ass_sync_service.cc
   $CHROMIUM_SRC/chrome/browser/ass_webui/ass_theme_manager.h
   $CHROMIUM_SRC/chrome/browser/ass_webui/ass_theme_manager.cc
   $CHROMIUM_SRC/chrome/browser/ass_webui/ass_webui_common.h
@@ -286,6 +310,8 @@ EXPECTED_DESTS="
   $CHROMIUM_SRC/chrome/browser/ass_webui/ass_webui_controller.h
   $CHROMIUM_SRC/chrome/browser/ass_webui/ass_webui_controller.cc
   $CHROMIUM_SRC/chrome/browser/resources/ass/tokens.css
+  $CHROMIUM_SRC/chrome/browser/resources/ass/color-picker.css
+  $CHROMIUM_SRC/chrome/browser/resources/ass/color-picker.js
   $CHROMIUM_SRC/chrome/browser/resources/ass/dot-art.js
   $CHROMIUM_SRC/chrome/browser/resources/ass/apply.js
   $CHROMIUM_SRC/chrome/browser/resources/ass/icons/chrome.svg

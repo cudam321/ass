@@ -10,22 +10,30 @@
 #include "base/functional/bind.h"
 #include "base/no_destructor.h"
 #include "base/task/single_thread_task_runner.h"
+#include "build/build_config.h"
+#include "chrome/browser/ass_sidebar/ass_peek_mac.h"
 #include "chrome/browser/ass_sidebar/ass_sidebar_view.h"
 #include "chrome/browser/ass_webui/ass_webui_controller.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "content/public/browser/web_contents.h"
+#include "third_party/skia/include/core/SkClipOp.h"
 #include "third_party/skia/include/core/SkColor.h"
+#include "third_party/skia/include/core/SkRRect.h"
 #include "ui/compositor/layer.h"
 #include "ui/events/event.h"
 #include "ui/events/keycodes/keyboard_codes.h"
+#include "ui/gfx/canvas.h"
 #include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/geometry/rounded_corners_f.h"
 #include "ui/native_theme/native_theme.h"
 #include "ui/views/background.h"
+#include "ui/views/border.h"
 #include "ui/views/controls/webview/webview.h"
 #include "ui/views/focus/focus_manager.h"
+#include "ui/views/layout/fill_layout.h"
 #include "ui/views/view.h"
+#include "ui/views/view_decoration.h"
 #include "ui/views/widget/widget.h"
 #include "url/gurl.h"
 
@@ -36,28 +44,40 @@ namespace {
 constexpr int kCardWidth = 640;
 constexpr int kCardHeight = 468;
 
-std::unordered_map<BrowserWindowInterface*,
-                   std::unique_ptr<AssCommandBarWidget>>&
+std::unordered_map<BrowserWindowInterface *,
+                   std::unique_ptr<AssCommandBarWidget>> &
 ActiveCommandBars() {
   static base::NoDestructor<std::unordered_map<
-      BrowserWindowInterface*, std::unique_ptr<AssCommandBarWidget>>>
+      BrowserWindowInterface *, std::unique_ptr<AssCommandBarWidget>>>
       widgets;
   return *widgets;
 }
 
 class CmdkScrimView : public views::View {
- public:
-  CmdkScrimView(AssCommandBarWidget* owner,
-                views::View* root_anchor,
-                views::View* content_anchor,
-                SkColor scrim_color)
-      : owner_(owner),
-        root_anchor_(root_anchor),
-        content_anchor_(content_anchor) {
-    SetBackground(views::CreateSolidBackground(scrim_color));
+public:
+  CmdkScrimView(AssCommandBarWidget *owner, views::View *root_anchor,
+                views::View *content_anchor, SkColor scrim_color,
+                float card_radius, bool dark)
+      : owner_(owner), root_anchor_(root_anchor),
+        content_anchor_(content_anchor), scrim_color_(scrim_color),
+        card_radius_(card_radius), dark_(dark) {}
+
+  void OnPaint(gfx::Canvas *canvas) override {
+    canvas->Save();
+    if (!children().empty()) {
+      const gfx::Rect cb = children().front()->bounds();
+      if (!cb.IsEmpty()) {
+        SkRRect rrect = SkRRect::MakeRectXY(
+            SkRect::MakeXYWH(cb.x(), cb.y(), cb.width(), cb.height()),
+            card_radius_, card_radius_);
+        canvas->sk_canvas()->clipRRect(rrect, SkClipOp::kDifference, true);
+      }
+    }
+    canvas->DrawColor(scrim_color_);
+    canvas->Restore();
   }
 
-  bool OnMousePressed(const ui::MouseEvent& event) override {
+  bool OnMousePressed(const ui::MouseEvent &event) override {
     if (!children().empty()) {
       if (children().front()->bounds().Contains(event.location())) {
         return false;
@@ -73,9 +93,10 @@ class CmdkScrimView : public views::View {
     if (children().empty()) {
       return;
     }
-    views::View* card = children().front();
+    views::View *card = children().front();
     int center_x = width() / 2;
-    if (content_anchor_ && root_anchor_ && !content_anchor_->bounds().IsEmpty()) {
+    if (content_anchor_ && root_anchor_ &&
+        !content_anchor_->bounds().IsEmpty()) {
       gfx::Point origin(content_anchor_->x(), 0);
       views::View::ConvertPointToScreen(content_anchor_->parent(), &origin);
       gfx::Point root_origin(0, 0);
@@ -89,23 +110,32 @@ class CmdkScrimView : public views::View {
     const int card_h = std::min(kCardHeight, avail_h);
     const int card_x = std::clamp(center_x - card_w / 2, 24,
                                   std::max(24, width() - card_w - 24));
-    const int card_y =
-        std::min(std::max(72, height() / 6), std::max(40, height() - card_h - 40));
+    const int card_y = std::min(std::max(72, height() / 6),
+                                std::max(40, height() - card_h - 40));
     card->SetBounds(card_x, card_y, card_w, card_h);
+#if BUILDFLAG(IS_MAC)
+    if (views::Widget *w = GetWidget()) {
+      InstallMacLiquidGlass(w->GetNativeWindow(), card->bounds(), card_radius_,
+                            dark_);
+    }
+#endif
   }
 
- private:
+private:
   raw_ptr<AssCommandBarWidget> owner_;
   raw_ptr<views::View> root_anchor_;
   raw_ptr<views::View> content_anchor_;
+  SkColor scrim_color_;
+  float card_radius_;
+  bool dark_;
 };
 
-}  // namespace
+} // namespace
 
-void AssCommandBarWidget::ShowForBrowser(BrowserWindowInterface* browser,
-                                         views::View* anchor_view,
-                                         views::View* content_anchor_view,
-                                         const std::string& mode,
+void AssCommandBarWidget::ShowForBrowser(BrowserWindowInterface *browser,
+                                         views::View *anchor_view,
+                                         views::View *content_anchor_view,
+                                         const std::string &mode,
                                          bool prefill_url) {
   if (!browser || !anchor_view) {
     return;
@@ -115,23 +145,22 @@ void AssCommandBarWidget::ShowForBrowser(BrowserWindowInterface* browser,
       browser, anchor_view, content_anchor_view, mode, prefill_url);
 }
 
-void AssCommandBarWidget::CloseForBrowser(BrowserWindowInterface* browser) {
+void AssCommandBarWidget::CloseForBrowser(BrowserWindowInterface *browser) {
   if (browser) {
     ActiveCommandBars().erase(browser);
   }
 }
 
-bool AssCommandBarWidget::IsOpenForBrowser(BrowserWindowInterface* browser) {
+bool AssCommandBarWidget::IsOpenForBrowser(BrowserWindowInterface *browser) {
   return browser && ActiveCommandBars().contains(browser);
 }
 
-AssCommandBarWidget::AssCommandBarWidget(BrowserWindowInterface* browser,
-                                         views::View* anchor_view,
-                                         views::View* content_anchor_view,
-                                         const std::string& mode,
+AssCommandBarWidget::AssCommandBarWidget(BrowserWindowInterface *browser,
+                                         views::View *anchor_view,
+                                         views::View *content_anchor_view,
+                                         const std::string &mode,
                                          bool prefill_url)
-    : browser_(browser),
-      anchor_view_(anchor_view),
+    : browser_(browser), anchor_view_(anchor_view),
       content_anchor_view_(content_anchor_view) {
   anchor_observation_.Observe(anchor_view_);
   InitWidget(mode, prefill_url);
@@ -141,12 +170,18 @@ AssCommandBarWidget::~AssCommandBarWidget() {
   closing_ = true;
   reveal_helper_.Reset();
   anchor_observation_.Reset();
+  card_shadow_.reset();
   if (web_view_) {
+    if (content::WebContents *wc = web_view_->GetWebContents()) {
+      wc->SetDelegate(nullptr);
+    }
     web_view_->SetWebContents(nullptr);
+    web_view_ = nullptr;
   }
+  card_view_ = nullptr;
   Observe(nullptr);
   if (widget_) {
-    if (views::FocusManager* fm = widget_->GetFocusManager()) {
+    if (views::FocusManager *fm = widget_->GetFocusManager()) {
       fm->UnregisterAccelerators(this);
     }
     widget_observation_.Reset();
@@ -155,9 +190,9 @@ AssCommandBarWidget::~AssCommandBarWidget() {
   }
 }
 
-void AssCommandBarWidget::InitWidget(const std::string& mode,
+void AssCommandBarWidget::InitWidget(const std::string &mode,
                                      bool prefill_url) {
-  Profile* profile = browser_ ? browser_->GetProfile() : nullptr;
+  Profile *profile = browser_ ? browser_->GetProfile() : nullptr;
   if (!profile || !anchor_view_ || !anchor_view_->GetWidget()) {
     return;
   }
@@ -177,22 +212,38 @@ void AssCommandBarWidget::InitWidget(const std::string& mode,
   const bool system_dark =
       ui::NativeTheme::GetInstanceForNativeUi()->preferred_color_scheme() ==
       ui::NativeTheme::PreferredColorScheme::kDark;
-  const SidebarPalette palette =
-      SidebarPalette::FromPrefsAndTheme(profile->GetPrefs(), system_dark);
+  const SidebarPalette palette = SidebarPalette::Neutral(
+      profile->GetPrefs(), system_dark, profile->IsOffTheRecord());
 
-  SkColor scrim_color = SkColorSetA(palette.ground, 110);
-  auto root = std::make_unique<CmdkScrimView>(
-      this, anchor_view_, content_anchor_view_, scrim_color);
+  const float cmdk_r = static_cast<float>(std::max(14, palette.radius + 4));
+  SkColor scrim_color = SkColorSetA(palette.ground, 96);
+  auto root =
+      std::make_unique<CmdkScrimView>(this, anchor_view_, content_anchor_view_,
+                                      scrim_color, cmdk_r, palette.dark);
+
+  auto card = std::make_unique<views::View>();
+  card->SetPaintToLayer();
+  card->layer()->SetFillsBoundsOpaquely(false);
+  card->layer()->SetRoundedCornerRadius(gfx::RoundedCornersF(cmdk_r));
+  card->layer()->SetIsFastRoundedCorner(true);
+#if BUILDFLAG(IS_MAC)
+  card->SetBackground(views::CreateRoundedRectBackground(
+      SkColorSetA(palette.raised, palette.dark ? 88 : 142), cmdk_r));
+#else
+  card->SetBackground(
+      views::CreateRoundedRectBackground(palette.raised, cmdk_r));
+  card->SetBorder(views::CreateRoundedRectBorder(1, cmdk_r, palette.line));
+#endif
+  card->SetLayoutManager(std::make_unique<views::FillLayout>());
 
   auto wv = std::make_unique<views::WebView>(profile);
-  wv->SetPaintToLayer();
-  wv->layer()->SetFillsBoundsOpaquely(false);
-  const float cmdk_r = static_cast<float>(palette.radius);
-  wv->layer()->SetRoundedCornerRadius(gfx::RoundedCornersF(cmdk_r));
-  wv->layer()->SetIsFastRoundedCorner(true);
-  web_view_ = root->AddChildView(std::move(wv));
+  web_view_ = card->AddChildView(std::move(wv));
+  card_view_ = root->AddChildView(std::move(card));
+  card_shadow_ = std::make_unique<views::ViewDecoration>(card_view_);
+  card_shadow_->SetShadow(/*elevation=*/16);
+  card_shadow_->SetRoundedCornerRadius(static_cast<int>(cmdk_r));
 
-  content::WebContents* wc = web_view_->GetWebContents();
+  content::WebContents *wc = web_view_->GetWebContents();
   web_delegate_.set_focus_manager(widget_->GetFocusManager());
   wc->SetDelegate(&web_delegate_);
   AssChromeWebDelegate::LockZoom(wc);
@@ -202,24 +253,28 @@ void AssCommandBarWidget::InitWidget(const std::string& mode,
       wc, base::BindRepeating(&AssCommandBarWidget::PostDismiss,
                               weak_factory_.GetWeakPtr()));
 
-  std::string url = "chrome://ass-cmdk/?mode=" +
-                    (mode == "new_tab" ? std::string("new_tab")
-                                       : std::string("navigate")) +
-                    "&prefill=" + (prefill_url ? "1" : "0");
+  std::string url =
+      "chrome://ass-cmdk/?mode=" +
+      (mode == "new_tab" ? std::string("new_tab") : std::string("navigate")) +
+      "&prefill=" + (prefill_url ? "1" : "0");
   web_view_->LoadInitialURL(GURL(url));
   ApplyTransparentBackground();
 
-  views::View* root_ptr = widget_->SetContentsView(std::move(root));
+  views::View *root_ptr = widget_->SetContentsView(std::move(root));
   if (web_view_->holder()) {
+    const float inner_r = std::max(1.0f, cmdk_r - 1.0f);
     web_view_->holder()->SetNativeViewCornerRadii(
-        gfx::RoundedCornersF(cmdk_r));
+        gfx::RoundedCornersF(inner_r));
   }
-  reveal_helper_.Prepare(root_ptr, anchor_view_->GetWidget());
+  SyncBoundsToAnchor();
+  widget_->LayoutRootViewIfNecessary();
+  RevealConfig reveal_cfg;
+  reveal_cfg.instant_reveal = true;
+  reveal_helper_.Prepare(root_ptr, anchor_view_->GetWidget(), reveal_cfg);
 
-  if (views::FocusManager* fm = widget_->GetFocusManager()) {
-    fm->RegisterAccelerator(
-        ui::Accelerator(ui::VKEY_ESCAPE, ui::EF_NONE),
-        ui::AcceleratorManager::kNormalPriority, this);
+  if (views::FocusManager *fm = widget_->GetFocusManager()) {
+    fm->RegisterAccelerator(ui::Accelerator(ui::VKEY_ESCAPE, ui::EF_NONE),
+                            ui::AcceleratorManager::kNormalPriority, this);
   }
 
   SyncBoundsToAnchor();
@@ -233,7 +288,7 @@ void AssCommandBarWidget::ApplyTransparentBackground() {
   if (!web_view_) {
     return;
   }
-  if (content::WebContents* wc = web_view_->GetWebContents()) {
+  if (content::WebContents *wc = web_view_->GetWebContents()) {
     AssChromeWebDelegate::LockZoom(wc);
     ApplyWebContentsBackground(wc, SK_ColorTRANSPARENT);
   }
@@ -241,7 +296,7 @@ void AssCommandBarWidget::ApplyTransparentBackground() {
 
 void AssCommandBarWidget::RenderViewReady() { ApplyTransparentBackground(); }
 
-void AssCommandBarWidget::DidFinishNavigation(content::NavigationHandle*) {
+void AssCommandBarWidget::DidFinishNavigation(content::NavigationHandle *) {
   ApplyTransparentBackground();
 }
 
@@ -276,24 +331,35 @@ void AssCommandBarWidget::Dismiss() {
   CloseForBrowser(browser_);
 }
 
-void AssCommandBarWidget::OnViewBoundsChanged(views::View*) {
+void AssCommandBarWidget::OnViewBoundsChanged(views::View *) {
   SyncBoundsToAnchor();
 }
 
-void AssCommandBarWidget::OnViewIsDeleting(views::View*) {
+void AssCommandBarWidget::OnViewIsDeleting(views::View *) {
   anchor_observation_.Reset();
   anchor_view_ = nullptr;
   PostDismiss();
 }
 
-void AssCommandBarWidget::OnWidgetDestroying(views::Widget*) {
+void AssCommandBarWidget::OnWidgetDestroying(views::Widget *) {
   widget_observation_.Reset();
+  reveal_helper_.Reset();
+  card_shadow_.reset();
+  if (web_view_) {
+    if (content::WebContents *wc = web_view_->GetWebContents()) {
+      wc->SetDelegate(nullptr);
+    }
+    web_view_->SetWebContents(nullptr);
+    web_view_ = nullptr;
+  }
+  card_view_ = nullptr;
+  Observe(nullptr);
   if (!closing_) {
     PostDismiss();
   }
 }
 
-void AssCommandBarWidget::OnWidgetActivationChanged(views::Widget*,
+void AssCommandBarWidget::OnWidgetActivationChanged(views::Widget *,
                                                     bool active) {
   if (active) {
     activated_once_ = true;
@@ -305,7 +371,7 @@ void AssCommandBarWidget::OnWidgetActivationChanged(views::Widget*,
 }
 
 bool AssCommandBarWidget::AcceleratorPressed(
-    const ui::Accelerator& accelerator) {
+    const ui::Accelerator &accelerator) {
   if (accelerator.key_code() == ui::VKEY_ESCAPE) {
     PostDismiss();
     return true;
@@ -317,4 +383,4 @@ bool AssCommandBarWidget::CanHandleAccelerators() const {
   return !closing_ && widget_ != nullptr;
 }
 
-}  // namespace ass_sidebar
+} // namespace ass_sidebar

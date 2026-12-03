@@ -21,6 +21,13 @@ if (!live) {
   if (tone === 'light' || tone === 'dark') assTheme.apply({ ...assTheme.DEFAULT, tone });
 }
 
+const frame = document.querySelector('.sh-frame');
+if (frame && assTheme.isModal) {
+  frame.setAttribute('role', 'dialog');
+  frame.setAttribute('aria-modal', 'true');
+  frame.setAttribute('aria-labelledby', 'title');
+}
+
 // The browser's own defaults (BuildSettingsSnapshot), used only for a preview
 // opened without the browser behind it.
 const PREVIEW = {
@@ -34,6 +41,7 @@ const PREVIEW = {
   compact_hover: false,
   sidebar_width: 260,
   sidebar_side: 'left',
+  swipe_sensitivity: 0.72,
   art_style: 'mark',
   art_motion: 'gentle',
   auto_archive: '24h',
@@ -42,6 +50,12 @@ const PREVIEW = {
   shield_level: 'standard',
   strip_tracking_params: true,
   private_strict_shield: true,
+  strict_pq_mode: false,
+  strict_pq_allowlist: [],
+  pq_cnsa2_enabled: false,
+  secure_dns_mode: 'automatic',
+  secure_dns_templates: '',
+  ech_enabled: true,
   sleep_policy: 'balanced',
   ram_inspector: false,
   agent_enabled: false,
@@ -50,6 +64,10 @@ const PREVIEW = {
   audit_log: [],
   sync_server_url: '',
   sync_device_name: 'macbook-pro',
+  sync_last_revision: 0,
+  sync_last_tls: '',
+  sync_paired: false,
+  sync_kdf: 'argon2id',
   search_engine: 'google',
   shortcut_sidebar: true,
   shortcut_command_bar: true,
@@ -71,6 +89,60 @@ const SCOPE_NOTES = {
   full_session: 'Agents open any web address, in up to 8 tabs of their own.',
 };
 
+const DOH_NOTES = {
+  automatic: 'Encrypts your website lookups automatically whenever your Wi-Fi or provider supports it.',
+  secure: 'Always routes website lookups privately through the provider you choose above.',
+  off: 'Uses your Mac’s default network lookup. Your Wi-Fi or ISP can see which sites you visit.',
+};
+
+const INFO_TIPS = {
+  strip_links: {
+    body: 'Strips hidden tracking codes from links when you open or copy them so advertisers can’t follow where you clicked from.',
+    tech: 'Under the hood: removes utm_*, fbclid, gclid, and similar parameters',
+    href: 'https://assbrowser.com/docs/privacy#clean-links',
+  },
+  strict_pq: {
+    body: 'Attackers can record encrypted web traffic today and unlock it with future quantum computers. Turning this on stops before any data leaves your Mac on older sites—without making your browser stand out.',
+    tech: 'Under the hood: post-handshake check (X25519MLKEM768 / ML-KEM-1024)',
+    href: 'https://assbrowser.com/docs/security#quantum-safe-browsing',
+  },
+  cnsa2: {
+    body: 'Asks websites for heavier government-grade quantum encryption whenever they support it, and falls back smoothly on normal sites.',
+    tech: 'Under the hood: CNSA 2.0 profile (ML-KEM-1024 + AES-256-GCM)',
+    href: 'https://assbrowser.com/docs/security#maximum-encryption',
+  },
+  doh: {
+    body: 'Hides which websites you visit from public Wi-Fi and your internet provider by encrypting both address lookups and site names during connection setup.',
+    tech: 'Under the hood: DNS-over-HTTPS (DoH) + Encrypted Client Hello (ECH)',
+    href: 'https://assbrowser.com/docs/privacy#private-dns',
+  },
+  sync_pair: {
+    body: 'In-person link creates a one-time code to paste on a nearby Mac. Remote link lets you pair safely over chat or email using a short shared PIN.',
+    tech: 'Under the hood: 256-bit local URI + SAS · remote ML-KEM-1024 + ML-DSA-87',
+    href: 'https://assbrowser.com/docs/sync#linking-devices',
+  },
+  sync_crypto: {
+    body: 'Your sync password unlocks a random key on your Mac using a memory-hard lock that resists guessing, and sync traffic uses quantum-safe encryption.',
+    tech: 'Under the hood: Vault v2 · Argon2id (64 MiB) + ChaCha20-Poly1305 + PQ TLS',
+    href: 'https://assbrowser.com/docs/sync#encryption',
+  },
+  agent_sock: {
+    body: 'Lets local AI tools on this Mac ask for permission to help in your tabs. Nothing is exposed to your Wi-Fi or the internet, and every connection asks you first.',
+    tech: 'Under the hood: local Unix socket agent.sock (mode 0600, user-only)',
+    href: 'https://assbrowser.com/docs/agents',
+  },
+  updates: {
+    body: 'Every update must pass two completely different quantum-safe locks before installing, so even a future math breakthrough can’t sneak in a fake update or older vulnerable build.',
+    tech: 'Under the hood: dual required ML-DSA-87 + SLH-DSA-SHAKE-256f signatures',
+    href: 'https://assbrowser.com/docs/security#updates',
+  },
+  mtc: {
+    body: 'Website ID cards (certificates) will transition to quantum-safe Merkle Tree Certificates starting in 2027. Ass already includes the engine support so you’re ready as sites roll it out.',
+    tech: 'Under the hood: Chrome Root Store (compiled in) · kVerifyMTCs ready',
+    href: 'https://assbrowser.com/docs/security#quantum-certificates',
+  },
+};
+
 // The Theme page's names for the start page artworks (ART_CATALOG in
 // webui/dot-art.js, which this page does not load).
 const ART_NAMES = {
@@ -89,6 +161,18 @@ const ART_NAMES = {
   horizon: 'Horizon',
   lissajous: 'Lissajous',
   spiral: 'Spiral',
+  aurora: 'Aurora',
+  caustics: 'Caustics',
+  eclipse: 'Eclipse',
+  pendulum: 'Pendulum',
+  vortex: 'Vortex',
+  flock: 'Flock',
+  quasicrystal: 'Quasicrystal',
+  rings: 'Rings',
+  turing: 'Turing',
+  rain: 'Rain',
+  'custom-image': 'Your picture, as dots',
+  'custom-photo': 'Your picture',
   none: 'Minimal',
 };
 
@@ -133,6 +217,7 @@ const tabs = $$('.sh-tab');
 const panes = new Map(tabs.map((t) => [t.dataset.pane, $('pane-' + t.dataset.pane)]));
 
 function select(id, { focus = false, hash = true } = {}) {
+  if (typeof closeInfoPop === 'function') closeInfoPop();
   if (!panes.has(id)) id = 'general';
   for (const t of tabs) {
     const on = t.dataset.pane === id;
@@ -165,6 +250,12 @@ $('tabs').addEventListener('keydown', (e) => {
 });
 addEventListener('hashchange', () => select(location.hash.slice(1), { hash: false }));
 
+const formatRangeOut = (key, value) => (
+  key === 'swipe_sensitivity'
+    ? Math.round(Number(value) * 100) + '%'
+    : value + ' px'
+);
+
 // ---- Drawing from the snapshot --------------------------------------------
 function render() {
   if (!snap) return;
@@ -179,7 +270,7 @@ function render() {
   for (const range of $$('input[type="range"][data-key]')) {
     if (document.activeElement !== range) range.value = String(snap[range.dataset.key]);
     const out = document.querySelector(`[data-out="${range.dataset.key}"]`);
-    if (out) out.textContent = range.value + ' px';
+    if (out) out.textContent = formatRangeOut(range.dataset.key, range.value);
   }
   for (const input of $$('input.sh-input[data-key]')) {
     if (document.activeElement !== input) {
@@ -190,10 +281,57 @@ function render() {
 
   $('engine-preview').textContent =
     (ENGINES[snap.search_engine] || ENGINES.google) + 'ass+browser';
+  // A picture of the user's own does not move, so it has no motion to name.
   $('art-badge').textContent =
-    (ART_NAMES[snap.art_style] || ART_NAMES.mark) + ' · ' +
-    (snap.art_motion === 'still' ? 'Still' : 'Gentle');
+    (ART_NAMES[snap.art_style] || ART_NAMES.mark) +
+    (snap.art_style === 'custom-image' || snap.art_style === 'custom-photo'
+      ? ''
+      : ' · ' + (snap.art_motion === 'still' ? 'Still' : 'Gentle'));
   $('scope-note').textContent = SCOPE_NOTES[snap.agent_scope] || '';
+
+  // Strict PQ per-site allowlist.
+  const allow = Array.isArray(snap.strict_pq_allowlist) ? snap.strict_pq_allowlist : [];
+  const allowWrap = $('pq-allow-wrap');
+  const allowList = $('pq-allow-list');
+  allowWrap.hidden = allow.length === 0;
+  allowList.replaceChildren(...allow.map((host) => {
+    const chip = document.createElement('span');
+    chip.className = 'pq-chip';
+    chip.setAttribute('role', 'listitem');
+    const name = document.createElement('span');
+    name.className = 'pq-chip-host';
+    name.textContent = host;
+    const rm = document.createElement('button');
+    rm.type = 'button';
+    rm.className = 'pq-chip-rm';
+    rm.setAttribute('aria-label', 'Remove ' + host);
+    rm.title = 'Remove ' + host;
+    rm.textContent = '×';
+    rm.addEventListener('click', () => {
+      if (!live) {
+        snap = { ...snap, strict_pq_allowlist: allow.filter((h) => h !== host) };
+        render();
+        setStatus('preview', 'Preview only · not saved');
+        return;
+      }
+      setStatus('saving', 'Saving…');
+      send('ass.setSettings', { strict_pq_allowlist_remove: host }).then(
+        (next) => { snap = next; render(); saved(); },
+        (reason) => failed('Not saved', reason),
+      );
+    });
+    chip.append(name, rm);
+    return chip;
+  }));
+
+  // Secure DNS (DoH & ECH).
+  const dnsMode = snap.secure_dns_mode || 'automatic';
+  $('doh-custom-wrap').hidden = dnsMode !== 'secure';
+  $('doh-note').textContent = DOH_NOTES[dnsMode] || DOH_NOTES.automatic;
+  const tpl = String(snap.secure_dns_templates || '').trim();
+  for (const btn of $$('#doh-presets [data-doh]')) {
+    btn.classList.toggle('solid', btn.dataset.doh === tpl);
+  }
 
   const conns = Array.isArray(snap.connections) ? snap.connections : [];
   const approved = conns.filter((c) => c.approved).length;
@@ -207,6 +345,53 @@ function render() {
   }
   $('clients-summary').textContent = summary;
   $('stop-all').disabled = !live || conns.length === 0;
+
+  // Sync status line (non-secret metadata).
+  const syncStatus = $('sync-status');
+  if (syncStatus) {
+    const rev = Number(snap.sync_last_revision) || 0;
+    const tls = String(snap.sync_last_tls || '').trim();
+    if (rev > 0) {
+      syncStatus.textContent = tls ? `Rev ${rev} · ${tls}` : `Synced · Rev ${rev}`;
+    } else if (snap.sync_paired) {
+      syncStatus.textContent = 'Device paired (256-bit vault key ready)';
+    } else {
+      syncStatus.textContent = 'Not synced yet';
+    }
+  }
+
+  // Dual PQ Update & Trust Feed + MTC status (manual-only, 0 startup requests).
+  const feedEl = $('updater-feed');
+  if (feedEl && snap.updater_feed_url) {
+    try {
+      feedEl.textContent = new URL(snap.updater_feed_url).host;
+    } catch {
+      feedEl.textContent = String(snap.updater_feed_url);
+    }
+  }
+  const mtcEl = $('updater-mtc');
+  if (mtcEl && snap.updater_mtc) {
+    const crs = Number(snap.updater_mtc.crsVersion) || 0;
+    const anchors = Number(snap.updater_mtc.anchorCount) || 0;
+    if (snap.updater_mtc.enabled && anchors > 0) {
+      mtcEl.textContent = `Active · ${anchors} quantum roots`;
+    } else {
+      mtcEl.textContent = crs > 0 ? `Ready (trust store v${crs}) · waiting for 2027 web rollout` : 'Ready · waiting for 2027 web rollout';
+    }
+  }
+  const updStatus = $('updater-status');
+  if (updStatus && !updStatus.dataset.liveMessage) {
+    const epoch = Number(snap.updater_last_epoch) || 0;
+    const ver = String(snap.updater_last_app_version || '').trim();
+    if (epoch > 0) {
+      const parts = [`Up to date · check #${epoch}`];
+      if (ver) parts.push(`v${ver}`);
+      parts.push('Double-locked');
+      updStatus.textContent = parts.join(' · ');
+    } else {
+      updStatus.textContent = 'Not checked yet.';
+    }
+  }
 }
 
 // ---- Saving one setting ---------------------------------------------------
@@ -251,7 +436,7 @@ for (const seg of $$('.sh-seg[data-key]')) {
 for (const range of $$('input[type="range"][data-key]')) {
   const out = document.querySelector(`[data-out="${range.dataset.key}"]`);
   range.addEventListener('input', () => {
-    if (out) out.textContent = range.value + ' px';
+    if (out) out.textContent = formatRangeOut(range.dataset.key, range.value);
   });
   range.addEventListener('change', () => save(range.dataset.key, Number(range.value)));
 }
@@ -331,6 +516,207 @@ for (const input of [syncUrl, deviceName]) {
   });
 }
 
+// ---- Strict PQ allowlist & Secure DNS (DoH) -------------------------------
+$('pq-allow-clear').addEventListener('click', () => {
+  if (!snap) return;
+  if (!live) {
+    snap = { ...snap, strict_pq_allowlist: [] };
+    render();
+    setStatus('preview', 'Preview only · not saved');
+    return;
+  }
+  setStatus('saving', 'Saving…');
+  send('ass.setSettings', { strict_pq_allowlist_clear: true }).then(
+    (next) => { snap = next; render(); saved(); },
+    (reason) => failed('Not saved', reason),
+  );
+});
+
+const dohTemplates = $('doh-templates');
+function saveDohTemplates(v) {
+  const trimmed = v.trim();
+  if (!trimmed && snap && snap.secure_dns_mode === 'secure') {
+    dohTemplates.setAttribute('aria-invalid', 'true');
+    failed('Not saved', 'Enter a DoH URL or switch Secure DNS to Automatic');
+    return;
+  }
+  if (trimmed) {
+    let u;
+    try {
+      u = new URL(trimmed.split(/\s+/)[0]);
+    } catch {
+      dohTemplates.setAttribute('aria-invalid', 'true');
+      failed('Not saved', 'Enter a full https:// DoH template URL');
+      return;
+    }
+    if (u.protocol !== 'https:' || !u.hostname) {
+      dohTemplates.setAttribute('aria-invalid', 'true');
+      failed('Not saved', 'DoH provider URL must start with https://');
+      return;
+    }
+  }
+  dohTemplates.removeAttribute('aria-invalid');
+  if (!snap) return;
+  if (!live) {
+    snap = { ...snap, secure_dns_templates: trimmed };
+    render();
+    setStatus('preview', 'Preview only · not saved');
+    return;
+  }
+  setStatus('saving', 'Saving…');
+  send('ass.setSettings', { secure_dns_templates: trimmed }).then(
+    (next) => { snap = next; dohTemplates.value = next.secure_dns_templates; render(); saved(); },
+    (reason) => { dohTemplates.setAttribute('aria-invalid', 'true'); failed('Not saved', reason); },
+  );
+}
+dohTemplates.addEventListener('change', () => saveDohTemplates(dohTemplates.value));
+dohTemplates.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') dohTemplates.blur();
+  else if (e.key === 'Escape' && snap) {
+    e.preventDefault();
+    dohTemplates.value = String(snap.secure_dns_templates ?? '');
+    dohTemplates.removeAttribute('aria-invalid');
+    dohTemplates.blur();
+  }
+});
+for (const btn of $$('#doh-presets [data-doh]')) {
+  btn.addEventListener('click', () => {
+    const url = btn.dataset.doh;
+    dohTemplates.value = url;
+    if (!snap) return;
+    if (!live) {
+      snap = { ...snap, secure_dns_mode: 'secure', secure_dns_templates: url };
+      render();
+      setStatus('preview', 'Preview only · not saved');
+      return;
+    }
+    setStatus('saving', 'Saving…');
+    send('ass.setSettings', { secure_dns_mode: 'secure', secure_dns_templates: url }).then(
+      (next) => { snap = next; render(); saved(); },
+      (reason) => failed('Not saved', reason),
+    );
+  });
+}
+
+// ---- Vault v2 Sync & Device Pairing ----------------------------------------
+const syncNowBtn = $('sync-now-btn');
+const syncStatusEl = $('sync-status');
+const pairOutBox = $('pair-output');
+const pairOutTitle = $('pair-output-title');
+const pairSasEl = $('pair-sas');
+const pairOutVal = $('pair-output-val');
+const pairOutNote = $('pair-output-note');
+const pairResEl = $('pair-result');
+
+syncNowBtn.addEventListener('click', () => {
+  if (!live) {
+    syncStatusEl.textContent = 'Preview · Rev 1 · TLS 1.3 · X25519MLKEM768';
+    return;
+  }
+  const passphrase = $('sync-passphrase').value;
+  const bearer_token = $('sync-token').value.trim();
+  syncNowBtn.disabled = true;
+  syncStatusEl.textContent = 'Syncing over PQ TLS…';
+  send('ass.sync.now', { passphrase, bearer_token }).then(
+    (res) => {
+      syncNowBtn.disabled = false;
+      $('sync-passphrase').value = '';
+      snap = {
+        ...snap,
+        sync_last_revision: res.revision || 0,
+        sync_last_tls: res.tls || '',
+        sync_paired: true,
+      };
+      render();
+      saved(`Synced rev ${res.revision}`);
+    },
+    (reason) => {
+      syncNowBtn.disabled = false;
+      syncStatusEl.textContent = String(reason);
+      failed('Sync failed', reason);
+    },
+  );
+});
+
+$('pair-local-btn').addEventListener('click', () => {
+  if (!live) {
+    pairOutBox.hidden = false;
+    pairOutTitle.textContent = 'Local 256-bit pairing URI';
+    pairSasEl.textContent = 'SAS 482910';
+    pairOutVal.value = 'ass-pair://v1?s=preview&k=preview&t=preview&c=482910';
+    pairOutNote.textContent = 'Matches 6-digit SAS code on the receiving device.';
+    return;
+  }
+  const bearer_token = $('sync-token').value.trim();
+  send('ass.sync.createLocalPair', { bearer_token }).then(
+    (res) => {
+      pairOutBox.hidden = false;
+      pairOutTitle.textContent = 'Local 256-bit pairing URI';
+      pairSasEl.textContent = res.sas_code ? 'SAS ' + res.sas_code : '';
+      pairOutVal.value = res.uri || '';
+      pairOutNote.textContent = 'Transfer locally. Confirm the 6-digit SAS code matches on the other device.';
+    },
+    (reason) => {
+      pairResEl.textContent = String(reason);
+      failed('Pairing failed', reason);
+    },
+  );
+});
+
+$('pair-pq-start-btn').addEventListener('click', () => {
+  if (!live) {
+    pairOutBox.hidden = false;
+    pairOutTitle.textContent = 'Remote PQ pairing request (ML-KEM-1024 + ML-DSA-87)';
+    pairSasEl.textContent = 'SAS 731042';
+    pairOutVal.value = 'preview-mlkem1024-mldsa87-request';
+    pairOutNote.textContent = 'Send to your existing device with a shared 6+ character PIN.';
+    return;
+  }
+  send('ass.sync.pqPairStart', {}).then(
+    (res) => {
+      pairOutBox.hidden = false;
+      pairOutTitle.textContent = 'Remote PQ request (' + (res.alg || 'ML-KEM-1024 + ML-DSA-87') + ')';
+      pairSasEl.textContent = res.sas_code ? 'SAS ' + res.sas_code : '';
+      pairOutVal.value = res.request_b64 || '';
+      pairOutNote.textContent = 'Send to your existing device and confirm SAS code matches.';
+    },
+    (reason) => {
+      pairResEl.textContent = String(reason);
+      failed('PQ pairing failed', reason);
+    },
+  );
+});
+
+$('pair-copy-btn').addEventListener('click', () => {
+  if (!pairOutVal.value) return;
+  navigator.clipboard.writeText(pairOutVal.value).then(
+    () => saved('Pairing code copied'),
+    () => {},
+  );
+});
+
+$('pair-import-btn').addEventListener('click', () => {
+  const uri = $('pair-import-input').value.trim();
+  if (!uri) return;
+  if (!live) {
+    pairResEl.textContent = 'Preview · paired (SAS verified)';
+    return;
+  }
+  send('ass.sync.importLocalPair', { uri }).then(
+    (res) => {
+      $('pair-import-input').value = '';
+      if (res.settings) snap = res.settings;
+      render();
+      pairResEl.textContent = `Paired to ${res.server_url} · SAS ${res.sas_code}`;
+      saved('Device paired');
+    },
+    (reason) => {
+      pairResEl.textContent = String(reason);
+      failed('Pairing failed', reason);
+    },
+  );
+});
+
 // ---- Appearance -------------------------------------------------------------
 const wireTheme = (t) => ({
   colors: t.colors ? { ink: t.colors.ink, ground: t.colors.ground } : null,
@@ -340,26 +726,27 @@ const wireTheme = (t) => ({
   radius: t.radius,
 });
 let savedTheme = wireTheme(assTheme.current);
-const presets = $$('.preset');
-for (const b of presets) {
-  const sw = b.querySelector('.sw');
-  if (b.dataset.ink) {
-    sw.style.setProperty('--sw-ink', b.dataset.ink);
-    sw.style.setProperty('--sw-ground', b.dataset.ground);
+let settingsColorStudio = null;
+let pickerSyncing = false;
+
+function syncColorStudio(t) {
+  if (!settingsColorStudio || pickerSyncing) return;
+  pickerSyncing = true;
+  try {
+    settingsColorStudio.setValue(
+      t.colors ? { mode: 'custom', ink: t.colors.ink, ground: t.colors.ground } : { mode: 'system' },
+    );
+  } finally {
+    pickerSyncing = false;
   }
 }
 
-function renderTheme() {
+function renderTheme(opts = {}) {
   const t = assTheme.current;
-  for (const b of presets) {
-    const on = b.dataset.preset === 'system'
-      ? !t.colors
-      : !!t.colors && t.colors.ink === b.dataset.ink && t.colors.ground === b.dataset.ground;
-    b.setAttribute('aria-pressed', String(on));
-  }
+  if (opts.syncPicker !== false) syncColorStudio(t);
   $('pair-note').textContent = t.colors
     ? t.colors.ink + ' on ' + t.colors.ground + ' · ' +
-      assTheme.ratio(t.colors.ink, t.colors.ground).toFixed(1) + ' : 1'
+    (Math.floor(assTheme.ratio(t.colors.ink, t.colors.ground) * 10) / 10).toFixed(1) + ' : 1'
     : 'Black and white, following the system';
   const radius = $('radius');
   if (document.activeElement !== radius) radius.value = String(t.radius);
@@ -373,7 +760,8 @@ function renderTheme() {
 // The user agent carries only the major version (the rest reads 0.0.0).
 const major = (navigator.userAgent.match(/Chrome\/(\d+)/) || [])[1];
 function renderBuildPill() {
-  const tone = document.documentElement.dataset.tone ||
+  const tone = document.documentElement.dataset.polarity ||
+    document.documentElement.dataset.tone ||
     (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
   $('build-pill').textContent = (tone === 'dark' ? 'Dark' : 'Light') + ' theme';
 }
@@ -406,12 +794,24 @@ function commitTheme(next) {
   );
 }
 
-for (const b of presets) {
-  b.addEventListener('click', () => {
-    commitTheme({
-      ...wireTheme(assTheme.current),
-      colors: b.dataset.ink ? { ink: b.dataset.ink, ground: b.dataset.ground } : null,
-    });
+const studioHost = $('settings-color-studio');
+if (studioHost && window.assColorPicker) {
+  const t0 = assTheme.current;
+  settingsColorStudio = window.assColorPicker.mount(studioHost, {
+    compact: true,
+    allowInherit: false,
+    value: t0.colors ? { mode: 'custom', ink: t0.colors.ink, ground: t0.colors.ground } : { mode: 'system' },
+    onPreview: (v) => {
+      if (pickerSyncing) return;
+      const colors = v && v.ink && v.ground ? { ink: v.ink, ground: v.ground } : null;
+      assTheme.apply({ ...wireTheme(assTheme.current), colors, muted: undefined });
+      renderTheme({ syncPicker: false });
+    },
+    onChange: (v) => {
+      if (pickerSyncing) return;
+      const colors = v && v.ink && v.ground ? { ink: v.ink, ground: v.ground } : null;
+      commitTheme({ ...wireTheme(assTheme.current), colors });
+    },
   });
 }
 $('radius').addEventListener('input', () => {
@@ -647,8 +1047,114 @@ $('bundle-export').addEventListener('click', () => {
   });
 });
 
-// ---- Build ----------------------------------------------------------------
+// ---- Build & Dual PQ Updater ----------------------------------------------
 $('build-info').textContent = major ? 'ass · web engine ' + major : 'ass';
+
+// ---- Consumer info tooltips (`?` buttons) ---------------------------------
+const infoPop = $('info-pop');
+const infoPopBody = $('info-pop-body');
+const infoPopTech = $('info-pop-tech');
+const infoPopLink = $('info-pop-link');
+let activeInfoBtn = null;
+
+function closeInfoPop() {
+  if (!infoPop) return;
+  if (activeInfoBtn) {
+    activeInfoBtn.setAttribute('aria-expanded', 'false');
+    activeInfoBtn = null;
+  }
+  infoPop.dataset.open = 'false';
+  infoPop.dataset.instant = 'false';
+  infoPop.inert = true;
+  infoPop.setAttribute('aria-hidden', 'true');
+}
+
+function openInfoPop(btn) {
+  if (!infoPop || !btn) return;
+  const key = btn.dataset.info;
+  const spec = INFO_TIPS[key];
+  if (!spec) return;
+  const wasOpen = infoPop.dataset.open === 'true';
+  if (activeInfoBtn === btn && wasOpen) {
+    closeInfoPop();
+    return;
+  }
+  if (activeInfoBtn) activeInfoBtn.setAttribute('aria-expanded', 'false');
+  activeInfoBtn = btn;
+  btn.setAttribute('aria-expanded', 'true');
+  infoPopBody.textContent = spec.body;
+  infoPopTech.textContent = spec.tech;
+  infoPopLink.href = spec.href;
+
+  infoPop.dataset.instant = wasOpen ? 'true' : 'false';
+  const r = btn.getBoundingClientRect();
+  const popW = Math.min(296, window.innerWidth - 24);
+  const left = Math.max(12, Math.min(r.left, window.innerWidth - popW - 12));
+  const below = r.bottom + 8;
+  const top = below + 150 > window.innerHeight ? Math.max(12, r.top - 148) : below;
+  infoPop.style.left = `${Math.round(left)}px`;
+  infoPop.style.top = `${Math.round(top)}px`;
+  infoPop.inert = false;
+  infoPop.setAttribute('aria-hidden', 'false');
+  infoPop.dataset.open = 'true';
+}
+
+for (const btn of $$('.info-btn')) {
+  btn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    openInfoPop(btn);
+  });
+}
+document.addEventListener('click', (e) => {
+  if (!activeInfoBtn) return;
+  if (infoPop.contains(e.target) || activeInfoBtn.contains(e.target)) return;
+  closeInfoPop();
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && activeInfoBtn) {
+    e.stopPropagation();
+    const prev = activeInfoBtn;
+    closeInfoPop();
+    prev.focus({ preventScroll: true });
+  }
+});
+const shBody = document.querySelector('.sh-body');
+if (shBody) shBody.addEventListener('scroll', closeInfoPop, { passive: true });
+
+const updaterCheckBtn = $('updater-check');
+if (updaterCheckBtn) {
+  updaterCheckBtn.addEventListener('click', () => {
+    const out = $('updater-status');
+    if (!live) {
+      out.dataset.liveMessage = '1';
+      out.textContent = 'Preview only · no network request sent.';
+      return;
+    }
+    updaterCheckBtn.disabled = true;
+    updaterCheckBtn.setAttribute('aria-busy', 'true');
+    out.dataset.liveMessage = '1';
+    out.textContent = 'Checking dual PQ feed (ML-DSA-87 + SLH-DSA-SHAKE-256f)…';
+    send('ass.updater.check').then(
+      (res) => {
+        if (res && res.settings) {
+          snap = res.settings;
+        }
+        if (res && res.ok) {
+          out.textContent = res.message || `Verified epoch ${res.epoch}`;
+        } else {
+          out.textContent = (res && res.message) ? res.message : 'Update verification failed.';
+        }
+        render();
+      },
+      (reason) => {
+        out.textContent = 'Update check failed: ' + String(reason);
+      },
+    ).finally(() => {
+      updaterCheckBtn.disabled = false;
+      updaterCheckBtn.removeAttribute('aria-busy');
+    });
+  });
+}
 
 // ---- Start ----------------------------------------------------------------
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', renderTheme);
@@ -668,7 +1174,7 @@ document.addEventListener('visibilitychange', () => {
       snap = { ...snap, art_style: p.art_style, art_motion: p.art_motion };
       render();
     },
-    () => {},
+    () => { },
   );
 });
 

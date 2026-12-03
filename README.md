@@ -21,7 +21,7 @@ ass patches Chromium 156 directly and compiles native C++, Objective-C++, and Ru
 - **Modular Rust Crates** (`crates/`):
   - `crates/ass-agent`: In-process JSON-RPC 2.0 MCP agent core, accessibility tree snapshotter, password/payment/picker guards, Unix domain socket server (`agent.sock`), and `0600` JSONL audit logger.
   - `crates/ass-mcp`: Standalone MCP stdio bridge (`ass_mcp`) for coding agents and desktop MCP clients.
-  - `crates/ass-perf`: Tab-sleeping governor, command-line switch allowlist, bang resolution, clean-URL formatting, and Space routing rules.
+  - `crates/ass-perf`: Rust core crate for bang resolution, clean-URL formatting, Space routing rules, plus unit-tested switch/sleeper modules (release builds enforce a 12-flag security strip list at startup in `chrome_main_delegate.cc`).
   - `crates/ass-sync`: Self-hostable encrypted sync core, Spaces/Profiles state merge (LWW), vault envelope, and standalone sync server (`deploy/`).
 
 ---

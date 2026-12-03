@@ -7,6 +7,8 @@
 #include <string>
 #include <string_view>
 
+#include "base/values.h"
+
 class PrefService;
 
 namespace ass_webui {
@@ -21,6 +23,11 @@ bool ResolveThemeColorsForSpace(const PrefService* prefs,
                                 std::string* ink_out,
                                 std::string* ground_out,
                                 bool is_off_the_record = false);
+base::DictValue ResolveSpaceStartArt(const PrefService* prefs,
+                                     std::string_view space_id);
+bool UpdateSpaceStartArt(PrefService* prefs,
+                         std::string_view space_id,
+                         const base::DictValue& patch);
 
 }  // namespace ass_webui
 

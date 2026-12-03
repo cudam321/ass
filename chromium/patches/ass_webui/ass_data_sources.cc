@@ -5,9 +5,11 @@
 
 #include <string>
 #include <string_view>
+#include <unordered_set>
 
 #include "base/functional/bind.h"
 #include "base/memory/ref_counted_memory.h"
+#include "base/supports_user_data.h"
 #include "chrome/browser/ass_webui/ass_webui_assets.h"
 #include "chrome/browser/ass_webui/ass_webui_common.h"
 #include "chrome/browser/ass_webui/ass_webui_controller.h"
@@ -23,6 +25,27 @@ namespace ass_webui {
 
 namespace {
 
+const void* const kAssRegisteredSourcesKey = &kAssRegisteredSourcesKey;
+
+struct AssRegisteredSourcesData : public base::SupportsUserData::Data {
+  bool resources_registered = false;
+  bool favicon_registered = false;
+  std::unordered_set<std::string> registered_hosts;
+};
+
+AssRegisteredSourcesData* GetOrCreateRegisteredSourcesData(
+    content::BrowserContext* context) {
+  auto* existing = static_cast<AssRegisteredSourcesData*>(
+      context->GetUserData(kAssRegisteredSourcesKey));
+  if (existing) {
+    return existing;
+  }
+  auto created = std::make_unique<AssRegisteredSourcesData>();
+  auto* raw = created.get();
+  context->SetUserData(kAssRegisteredSourcesKey, std::move(created));
+  return raw;
+}
+
 void ServeEmbeddedAsset(std::string_view bytes,
                         content::WebUIDataSource::GotDataCallback cb) {
   std::string copy(bytes);
@@ -31,6 +54,7 @@ void ServeEmbeddedAsset(std::string_view bytes,
 
 bool IsSharedResourcePath(std::string_view path) {
   return path == kTokensPath || path == kDotArtPath || path == kApplyPath ||
+         path == kColorPickerCssPath || path == kColorPickerJsPath ||
          path == kIconChromePath || path == kIconSafariPath ||
          path == kIconDiaPath || path == kIconArcPath || path == kIconZenPath;
 }
@@ -42,6 +66,10 @@ void ServeSharedResource(std::string_view path,
     bytes = assets::kTokensCss;
   } else if (path == kDotArtPath) {
     bytes = assets::kDotArtJs;
+  } else if (path == kColorPickerCssPath) {
+    bytes = assets::kColorPickerCss;
+  } else if (path == kColorPickerJsPath) {
+    bytes = assets::kColorPickerJs;
   } else if (path == kIconChromePath) {
     bytes = assets::kIconChromeSvg;
   } else if (path == kIconSafariPath) {
@@ -187,17 +215,29 @@ void EnsureAssSourcesRegisteredForHost(content::BrowserContext* context,
        assets::kWelcomeJs, assets::kWelcomeHtml, false},
   };
 
-  CreateAndRegisterResourcesSource(context);
-
-  if (Profile* profile = Profile::FromBrowserContext(context)) {
-    content::URLDataSource::Add(
-        profile, std::make_unique<FaviconSource>(
-                     profile, chrome::FaviconUrlFormat::kFavicon2));
+  AssRegisteredSourcesData* reg = GetOrCreateRegisteredSourcesData(context);
+  if (!reg->resources_registered) {
+    CreateAndRegisterResourcesSource(context);
+    reg->resources_registered = true;
   }
 
+  if (!reg->favicon_registered) {
+    if (Profile* profile = Profile::FromBrowserContext(context)) {
+      content::URLDataSource::Add(
+          profile, std::make_unique<FaviconSource>(
+                       profile, chrome::FaviconUrlFormat::kFavicon2));
+      reg->favicon_registered = true;
+    }
+  }
+
+  const std::string host_key(host);
+  if (reg->registered_hosts.contains(host_key)) {
+    return;
+  }
   for (const auto& entry : kRegistry) {
     if (host == entry.host) {
       RegisterHostSource(context, entry);
+      reg->registered_hosts.insert(host_key);
       return;
     }
   }

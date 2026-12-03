@@ -19,6 +19,7 @@
 #include "chrome/browser/ass_webui/ass_spaces_store.h"
 #include "chrome/browser/ass_webui/ass_webui_controller.h"
 #include "chrome/browser/favicon/favicon_utils.h"
+#include "chrome/browser/file_select_helper.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/create_browser_window.h"
@@ -30,6 +31,7 @@
 #include "components/split_tabs/split_tab_id.h"
 #include "components/split_tabs/split_tab_visual_data.h"
 #include "components/url_formatter/elide_url.h"
+#include "content/public/browser/file_select_listener.h"
 #include "content/public/browser/keyboard_event_processing_result.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_handle.h"
@@ -48,15 +50,20 @@
 #include "ui/base/mojom/menu_source_type.mojom.h"
 #include "ui/base/page_transition_types.h"
 #include "ui/compositor/layer.h"
+#include "ui/compositor/scoped_layer_animation_settings.h"
 #include "ui/display/display.h"
 #include "ui/display/screen.h"
 #include "ui/events/event.h"
 #include "ui/events/keycodes/keyboard_codes.h"
+#include "ui/gfx/animation/animation.h"
+#include "ui/gfx/animation/tween.h"
 #include "ui/gfx/canvas.h"
 #include "ui/gfx/font_list.h"
 #include "ui/gfx/geometry/insets.h"
 #include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/geometry/rounded_corners_f.h"
+#include "ui/gfx/geometry/transform.h"
+#include "ui/gfx/geometry/transform_util.h"
 #include "ui/gfx/text_utils.h"
 #include "ui/native_theme/native_theme.h"
 #include "ui/views/accessibility/view_accessibility.h"
@@ -70,6 +77,7 @@
 #include "ui/views/focus/focus_manager.h"
 #include "ui/views/layout/box_layout.h"
 #include "ui/views/layout/box_layout_view.h"
+#include "ui/views/view_decoration.h"
 #include "ui/views/widget/widget.h"
 #include "url/gurl.h"
 
@@ -84,22 +92,22 @@ constexpr int kCircleBtnSize = 36;
 constexpr int kCircleColGap = 12;
 constexpr int kSpaceMenuBaseId = 2400;
 
-std::unique_ptr<AssPeekWidget>& ActiveFloatingPeek() {
+std::unique_ptr<AssPeekWidget> &ActiveFloatingPeek() {
   static base::NoDestructor<std::unique_ptr<AssPeekWidget>> floating;
   return *floating;
 }
 
-std::string ResolveSpaceDisplayName(const PrefService* prefs,
+std::string ResolveSpaceDisplayName(const PrefService *prefs,
                                     std::string_view space_id) {
   if (!prefs) {
     return "Personal";
   }
   const std::string target = ass_webui::NormalizeSpaceId(space_id);
   const base::ListValue spaces = ass_webui::LoadSpacesList(prefs);
-  for (const base::Value& entry : spaces) {
-    const base::DictValue* sp = entry.GetIfDict();
-    const std::string* id = sp ? sp->FindString("id") : nullptr;
-    const std::string* name = sp ? sp->FindString("name") : nullptr;
+  for (const base::Value &entry : spaces) {
+    const base::DictValue *sp = entry.GetIfDict();
+    const std::string *id = sp ? sp->FindString("id") : nullptr;
+    const std::string *name = sp ? sp->FindString("name") : nullptr;
     if (id && *id == target && name && !name->empty()) {
       return *name;
     }
@@ -111,8 +119,8 @@ std::string ResolveSpaceDisplayName(const PrefService* prefs,
 class PeekSpacePillButton : public views::Button {
   METADATA_HEADER(PeekSpacePillButton, views::Button)
 
- public:
-  PeekSpacePillButton(PressedCallback cb, const SidebarPalette& palette)
+public:
+  PeekSpacePillButton(PressedCallback cb, const SidebarPalette &palette)
       : views::Button(std::move(cb)), palette_(palette) {
     SetFocusBehavior(FocusBehavior::ACCESSIBLE_ONLY);
     SetSpaceName("Personal");
@@ -129,18 +137,19 @@ class PeekSpacePillButton : public views::Button {
     SchedulePaint();
   }
 
-  ui::Cursor GetCursor(const ui::MouseEvent& event) override {
+  ui::Cursor GetCursor(const ui::MouseEvent &event) override {
     return ui::mojom::CursorType::kHand;
   }
 
-  void PaintButtonContents(gfx::Canvas* canvas) override {
+  void PaintButtonContents(gfx::Canvas *canvas) override {
     const gfx::RectF bounds(GetLocalBounds());
     cc::PaintFlags bg;
     bg.setAntiAlias(true);
     bg.setStyle(cc::PaintFlags::kFill_Style);
-    const bool hovered =
-        GetState() == STATE_HOVERED || GetState() == STATE_PRESSED;
-    bg.setColor(hovered ? palette_.active : palette_.hover);
+    const bool pressed = (GetState() == STATE_PRESSED);
+    const bool hovered = (GetState() == STATE_HOVERED);
+    bg.setColor(pressed ? palette_.line
+                        : (hovered ? palette_.active : palette_.hover));
     canvas->DrawRoundRect(bounds, 6.0f, bg);
 
     cc::PaintFlags dot;
@@ -155,7 +164,7 @@ class PeekSpacePillButton : public views::Button {
     cc::PaintFlags chev;
     chev.setAntiAlias(true);
     chev.setStyle(cc::PaintFlags::kStroke_Style);
-    chev.setStrokeWidth(1.3f);
+    chev.setStrokeWidth(1.5f);
     chev.setStrokeCap(cc::PaintFlags::kRound_Cap);
     chev.setColor(palette_.muted);
     const float cx = static_cast<float>(width() - 9);
@@ -166,7 +175,7 @@ class PeekSpacePillButton : public views::Button {
                      gfx::PointF(cx + 2.6f, cy - 1.1f), chev);
   }
 
- private:
+private:
   SidebarPalette palette_;
   std::u16string label_;
 };
@@ -174,12 +183,12 @@ class PeekSpacePillButton : public views::Button {
 BEGIN_METADATA(PeekSpacePillButton)
 END_METADATA
 
-bool IsAllowedPeekUrl(const GURL& url) {
+bool IsAllowedPeekUrl(const GURL &url) {
   return url.is_valid() && url.SchemeIsHTTPOrHTTPS() && !url.has_username() &&
          !url.has_password() && url.has_host();
 }
 
-std::u16string FormatPeekUrl(const GURL& url) {
+std::u16string FormatPeekUrl(const GURL &url) {
   if (!url.is_valid()) {
     return std::u16string();
   }
@@ -191,18 +200,18 @@ std::u16string FormatPeekUrl(const GURL& url) {
   return formatted;
 }
 
-std::unordered_map<BrowserWindowInterface*, std::unique_ptr<AssPeekWidget>>&
+std::unordered_map<BrowserWindowInterface *, std::unique_ptr<AssPeekWidget>> &
 ActivePeekWidgets() {
-  static base::NoDestructor<
-      std::unordered_map<BrowserWindowInterface*, std::unique_ptr<AssPeekWidget>>>
+  static base::NoDestructor<std::unordered_map<BrowserWindowInterface *,
+                                               std::unique_ptr<AssPeekWidget>>>
       widgets;
   return *widgets;
 }
 
-std::unordered_map<BrowserWindowInterface*, raw_ptr<views::View>>&
+std::unordered_map<BrowserWindowInterface *, raw_ptr<views::View>> &
 BrowserPeekAnchors() {
   static base::NoDestructor<
-      std::unordered_map<BrowserWindowInterface*, raw_ptr<views::View>>>
+      std::unordered_map<BrowserWindowInterface *, raw_ptr<views::View>>>
       anchors;
   return *anchors;
 }
@@ -211,13 +220,11 @@ BrowserPeekAnchors() {
 class PeekCircleButton : public views::Button {
   METADATA_HEADER(PeekCircleButton, views::Button)
 
- public:
+public:
   enum class IconKind { kClose, kExpand, kSplit };
 
-  PeekCircleButton(PressedCallback cb,
-                   const SidebarPalette& palette,
-                   IconKind kind,
-                   const std::u16string& label)
+  PeekCircleButton(PressedCallback cb, const SidebarPalette &palette,
+                   IconKind kind, const std::u16string &label)
       : views::Button(std::move(cb)), palette_(palette), kind_(kind) {
     SetPreferredSize(gfx::Size(kCircleBtnSize, kCircleBtnSize));
     SetTooltipText(label);
@@ -225,11 +232,11 @@ class PeekCircleButton : public views::Button {
     SetFocusBehavior(FocusBehavior::ACCESSIBLE_ONLY);
   }
 
-  ui::Cursor GetCursor(const ui::MouseEvent& event) override {
+  ui::Cursor GetCursor(const ui::MouseEvent &event) override {
     return ui::mojom::CursorType::kHand;
   }
 
-  void PaintButtonContents(gfx::Canvas* canvas) override {
+  void PaintButtonContents(gfx::Canvas *canvas) override {
     const gfx::RectF bounds(GetLocalBounds());
     const gfx::PointF center = bounds.CenterPoint();
     const float r = (kCircleBtnSize / 2.0f) - 1.0f;
@@ -237,22 +244,23 @@ class PeekCircleButton : public views::Button {
     cc::PaintFlags fill;
     fill.setAntiAlias(true);
     fill.setStyle(cc::PaintFlags::kFill_Style);
-    const bool hovered =
-        GetState() == STATE_HOVERED || GetState() == STATE_PRESSED;
-    fill.setColor(hovered ? palette_.active : palette_.raised);
-    canvas->DrawCircle(center, r, fill);
+    const bool pressed = (GetState() == STATE_PRESSED);
+    const bool hovered = (GetState() == STATE_HOVERED);
+    fill.setColor(pressed ? palette_.line
+                          : (hovered ? palette_.active : palette_.raised));
+    canvas->DrawCircle(center, pressed ? (r - 0.6f) : r, fill);
 
     cc::PaintFlags stroke;
     stroke.setAntiAlias(true);
     stroke.setStyle(cc::PaintFlags::kStroke_Style);
     stroke.setStrokeWidth(1.0f);
     stroke.setColor(palette_.line);
-    canvas->DrawCircle(center, r, stroke);
+    canvas->DrawCircle(center, pressed ? (r - 0.6f) : r, stroke);
 
     cc::PaintFlags icon;
     icon.setAntiAlias(true);
     icon.setStyle(cc::PaintFlags::kStroke_Style);
-    icon.setStrokeWidth(1.55f);
+    icon.setStrokeWidth(1.5f);
     icon.setStrokeCap(cc::PaintFlags::kRound_Cap);
     icon.setStrokeJoin(cc::PaintFlags::kRound_Join);
     icon.setColor(palette_.ink);
@@ -260,39 +268,39 @@ class PeekCircleButton : public views::Button {
     const float cx = center.x();
     const float cy = center.y();
     switch (kind_) {
-      case IconKind::kClose: {
-        canvas->DrawLine(gfx::PointF(cx - 4.2f, cy - 4.2f),
-                         gfx::PointF(cx + 4.2f, cy + 4.2f), icon);
-        canvas->DrawLine(gfx::PointF(cx + 4.2f, cy - 4.2f),
-                         gfx::PointF(cx - 4.2f, cy + 4.2f), icon);
-        break;
-      }
-      case IconKind::kExpand: {
-        // Two outward diagonal arrows (`⤢`).
-        canvas->DrawLine(gfx::PointF(cx - 4.5f, cy + 4.5f),
-                         gfx::PointF(cx + 4.5f, cy - 4.5f), icon);
-        canvas->DrawLine(gfx::PointF(cx + 1.0f, cy - 4.5f),
-                         gfx::PointF(cx + 4.5f, cy - 4.5f), icon);
-        canvas->DrawLine(gfx::PointF(cx + 4.5f, cy - 4.5f),
-                         gfx::PointF(cx + 4.5f, cy - 1.0f), icon);
-        canvas->DrawLine(gfx::PointF(cx - 1.0f, cy + 4.5f),
-                         gfx::PointF(cx - 4.5f, cy + 4.5f), icon);
-        canvas->DrawLine(gfx::PointF(cx - 4.5f, cy + 4.5f),
-                         gfx::PointF(cx - 4.5f, cy + 1.0f), icon);
-        break;
-      }
-      case IconKind::kSplit: {
-        // Side-by-side split pane glyph (`◫`).
-        canvas->DrawRoundRect(gfx::RectF(cx - 5.5f, cy - 4.5f, 11.0f, 9.0f),
-                              2.0f, icon);
-        canvas->DrawLine(gfx::PointF(cx, cy - 4.5f),
-                         gfx::PointF(cx, cy + 4.5f), icon);
-        break;
-      }
+    case IconKind::kClose: {
+      canvas->DrawLine(gfx::PointF(cx - 4.2f, cy - 4.2f),
+                       gfx::PointF(cx + 4.2f, cy + 4.2f), icon);
+      canvas->DrawLine(gfx::PointF(cx + 4.2f, cy - 4.2f),
+                       gfx::PointF(cx - 4.2f, cy + 4.2f), icon);
+      break;
+    }
+    case IconKind::kExpand: {
+      // Two outward diagonal arrows (`⤢`).
+      canvas->DrawLine(gfx::PointF(cx - 4.5f, cy + 4.5f),
+                       gfx::PointF(cx + 4.5f, cy - 4.5f), icon);
+      canvas->DrawLine(gfx::PointF(cx + 1.0f, cy - 4.5f),
+                       gfx::PointF(cx + 4.5f, cy - 4.5f), icon);
+      canvas->DrawLine(gfx::PointF(cx + 4.5f, cy - 4.5f),
+                       gfx::PointF(cx + 4.5f, cy - 1.0f), icon);
+      canvas->DrawLine(gfx::PointF(cx - 1.0f, cy + 4.5f),
+                       gfx::PointF(cx - 4.5f, cy + 4.5f), icon);
+      canvas->DrawLine(gfx::PointF(cx - 4.5f, cy + 4.5f),
+                       gfx::PointF(cx - 4.5f, cy + 1.0f), icon);
+      break;
+    }
+    case IconKind::kSplit: {
+      // Side-by-side split pane glyph (`◫`).
+      canvas->DrawRoundRect(gfx::RectF(cx - 5.5f, cy - 4.5f, 11.0f, 9.0f), 2.0f,
+                            icon);
+      canvas->DrawLine(gfx::PointF(cx, cy - 4.5f), gfx::PointF(cx, cy + 4.5f),
+                       icon);
+      break;
+    }
     }
   }
 
- private:
+private:
   SidebarPalette palette_;
   IconKind kind_;
 };
@@ -305,20 +313,20 @@ END_METADATA
 class PeekScrimView : public views::View {
   METADATA_HEADER(PeekScrimView, views::View)
 
- public:
-  PeekScrimView(AssPeekWidget* owner, SkColor scrim_color, bool floating)
+public:
+  PeekScrimView(AssPeekWidget *owner, SkColor scrim_color, bool floating)
       : owner_(owner), floating_(floating) {
     if (!floating_) {
       SetBackground(views::CreateSolidBackground(scrim_color));
     }
   }
 
-  void SetParts(views::View* card, views::View* actions) {
+  void SetParts(views::View *card, views::View *actions) {
     card_ = card;
     actions_ = actions;
   }
 
-  bool OnMousePressed(const ui::MouseEvent& event) override {
+  bool OnMousePressed(const ui::MouseEvent &event) override {
     if (!owner_ || floating_) {
       return false;
     }
@@ -352,7 +360,8 @@ class PeekScrimView : public views::View {
     const int avail_h = std::max(240, height() - 64);
     const int card_w = std::min(kMaxCardWidth, avail_w);
     const int card_h = std::min(kMaxCardHeight, avail_h);
-    const int total_w = card_w + (actions_ ? kCircleColGap + kCircleBtnSize : 0);
+    const int total_w =
+        card_w + (actions_ ? kCircleColGap + kCircleBtnSize : 0);
     const int card_x = std::max(24, (width() - total_w) / 2);
     const int card_y = (height() - card_h) / 2;
     card_->SetBounds(card_x, card_y, card_w, card_h);
@@ -365,7 +374,7 @@ class PeekScrimView : public views::View {
     }
   }
 
- private:
+private:
   raw_ptr<AssPeekWidget> owner_;
   bool floating_ = false;
   raw_ptr<views::View> card_ = nullptr;
@@ -375,15 +384,15 @@ class PeekScrimView : public views::View {
 BEGIN_METADATA(PeekScrimView)
 END_METADATA
 
-}  // namespace
+} // namespace
 
-void AssPeekWidget::ShowForBrowser(BrowserWindowInterface* browser,
-                                   views::View* contents_container,
-                                   const GURL& url) {
+void AssPeekWidget::ShowForBrowser(BrowserWindowInterface *browser,
+                                   views::View *contents_container,
+                                   const GURL &url) {
   if (!browser || !browser->GetProfile() || !IsAllowedPeekUrl(url)) {
     return;
   }
-  views::View* resolved_container = contents_container;
+  views::View *resolved_container = contents_container;
   if (!resolved_container) {
     if (auto it = BrowserPeekAnchors().find(browser);
         it != BrowserPeekAnchors().end()) {
@@ -398,14 +407,14 @@ void AssPeekWidget::ShowForBrowser(BrowserWindowInterface* browser,
       browser, browser->GetProfile(), resolved_container, url, nullptr);
 }
 
-content::WebContents* AssPeekWidget::ShowAdoptedForBrowser(
-    BrowserWindowInterface* browser,
+content::WebContents *AssPeekWidget::ShowAdoptedForBrowser(
+    BrowserWindowInterface *browser,
     std::unique_ptr<content::WebContents> adopted_contents,
-    const GURL& target_url) {
+    const GURL &target_url) {
   if (!browser || !browser->GetProfile() || !adopted_contents) {
     return nullptr;
   }
-  views::View* resolved_container = nullptr;
+  views::View *resolved_container = nullptr;
   if (auto it = BrowserPeekAnchors().find(browser);
       it != BrowserPeekAnchors().end()) {
     resolved_container = it->second;
@@ -413,9 +422,8 @@ content::WebContents* AssPeekWidget::ShowAdoptedForBrowser(
   if (!resolved_container) {
     return nullptr;
   }
-  GURL effective_url = target_url.is_valid()
-                           ? target_url
-                           : adopted_contents->GetVisibleURL();
+  GURL effective_url =
+      target_url.is_valid() ? target_url : adopted_contents->GetVisibleURL();
   if (!IsAllowedPeekUrl(effective_url)) {
     return nullptr;
   }
@@ -423,12 +431,12 @@ content::WebContents* AssPeekWidget::ShowAdoptedForBrowser(
   auto widget = std::make_unique<AssPeekWidget>(
       browser, browser->GetProfile(), resolved_container, effective_url,
       std::move(adopted_contents));
-  content::WebContents* raw = widget->peek_contents_.get();
+  content::WebContents *raw = widget->peek_contents_.get();
   ActivePeekWidgets()[browser] = std::move(widget);
   return raw;
 }
 
-void AssPeekWidget::ShowFloatingExternalUrl(Profile* profile, const GURL& url) {
+void AssPeekWidget::ShowFloatingExternalUrl(Profile *profile, const GURL &url) {
   if (!profile || !IsAllowedPeekUrl(url)) {
     return;
   }
@@ -437,7 +445,7 @@ void AssPeekWidget::ShowFloatingExternalUrl(Profile* profile, const GURL& url) {
       std::make_unique<AssPeekWidget>(nullptr, profile, nullptr, url, nullptr);
 }
 
-void AssPeekWidget::CloseForBrowser(BrowserWindowInterface* browser) {
+void AssPeekWidget::CloseForBrowser(BrowserWindowInterface *browser) {
   if (browser) {
     ActivePeekWidgets().erase(browser);
   }
@@ -445,48 +453,44 @@ void AssPeekWidget::CloseForBrowser(BrowserWindowInterface* browser) {
 
 void AssPeekWidget::CloseFloating() { ActiveFloatingPeek().reset(); }
 
-bool AssPeekWidget::IsOpenForBrowser(BrowserWindowInterface* browser) {
+bool AssPeekWidget::IsOpenForBrowser(BrowserWindowInterface *browser) {
   return browser && ActivePeekWidgets().contains(browser);
 }
 
-void AssPeekWidget::RegisterBrowserAnchor(BrowserWindowInterface* browser,
-                                          views::View* contents_container) {
+void AssPeekWidget::RegisterBrowserAnchor(BrowserWindowInterface *browser,
+                                          views::View *contents_container) {
   if (!browser || !contents_container) {
     return;
   }
   BrowserPeekAnchors()[browser] = contents_container;
 }
 
-void AssPeekWidget::UnregisterBrowserAnchor(BrowserWindowInterface* browser) {
+void AssPeekWidget::UnregisterBrowserAnchor(BrowserWindowInterface *browser) {
   if (browser) {
     BrowserPeekAnchors().erase(browser);
   }
 }
 
 AssPeekWidget::AssPeekWidget(
-    BrowserWindowInterface* browser,
-    Profile* profile,
-    views::View* contents_container,
-    const GURL& url,
+    BrowserWindowInterface *browser, Profile *profile,
+    views::View *contents_container, const GURL &url,
     std::unique_ptr<content::WebContents> adopted_contents)
     : browser_(browser),
-      profile_(profile ? profile
-                       : (browser ? browser->GetProfile() : nullptr)),
+      profile_(profile ? profile : (browser ? browser->GetProfile() : nullptr)),
       contents_container_(contents_container) {
-  const PrefService* prefs = profile_ ? profile_->GetPrefs() : nullptr;
+  const PrefService *prefs = profile_ ? profile_->GetPrefs() : nullptr;
   const bool is_private = profile_ && profile_->IsOffTheRecord();
-  target_space_id_ =
-      (!is_private && prefs)
-          ? ass_webui::NormalizeSpaceId(
-                prefs->GetString(ass_webui::kPrefActiveSpace))
-          : "personal";
-  bool system_dark = ui::NativeTheme::GetInstanceForNativeUi()
-                         ->preferred_color_scheme() ==
-                     ui::NativeTheme::PreferredColorScheme::kDark;
+  target_space_id_ = (!is_private && prefs)
+                         ? ass_webui::NormalizeSpaceId(
+                               prefs->GetString(ass_webui::kPrefActiveSpace))
+                         : "personal";
+  bool system_dark =
+      ui::NativeTheme::GetInstanceForNativeUi()->preferred_color_scheme() ==
+      ui::NativeTheme::PreferredColorScheme::kDark;
   if (contents_container_ && contents_container_->GetNativeTheme()) {
-    system_dark = contents_container_->GetNativeTheme()
-                      ->preferred_color_scheme() ==
-                  ui::NativeTheme::PreferredColorScheme::kDark;
+    system_dark =
+        contents_container_->GetNativeTheme()->preferred_color_scheme() ==
+        ui::NativeTheme::PreferredColorScheme::kDark;
   }
   palette_ = SidebarPalette::FromPrefsAndTheme(prefs, system_dark);
 
@@ -498,20 +502,24 @@ AssPeekWidget::AssPeekWidget(
 
 AssPeekWidget::~AssPeekWidget() {
   closing_ = true;
+  close_timer_.Stop();
   reveal_helper_.Reset();
+  card_shadow_.reset();
   space_menu_runner_.reset();
   space_menu_model_.reset();
   favicon_observation_.Reset();
   if (web_view_) {
     web_view_->SetWebContents(nullptr);
+    web_view_ = nullptr;
   }
+  card_view_ = nullptr;
   Observe(nullptr);
   if (peek_contents_) {
     peek_contents_->SetDelegate(nullptr);
   }
   peek_contents_.reset();
   if (widget_) {
-    if (views::FocusManager* fm = widget_->GetFocusManager()) {
+    if (views::FocusManager *fm = widget_->GetFocusManager()) {
       fm->UnregisterAccelerators(this);
     }
     widget_observation_.Reset();
@@ -520,20 +528,19 @@ AssPeekWidget::~AssPeekWidget() {
   }
 }
 
-void AssPeekWidget::AttachAndObserveFavicon(content::WebContents* wc) {
+void AssPeekWidget::AttachAndObserveFavicon(content::WebContents *wc) {
   favicon_observation_.Reset();
   if (!wc) {
     return;
   }
   favicon::CreateContentFaviconDriverForWebContents(wc);
-  if (auto* driver = favicon::ContentFaviconDriver::FromWebContents(wc)) {
+  if (auto *driver = favicon::ContentFaviconDriver::FromWebContents(wc)) {
     favicon_observation_.Observe(driver);
   }
 }
 
 void AssPeekWidget::InitWidget(
-    const GURL& url,
-    std::unique_ptr<content::WebContents> adopted_contents) {
+    const GURL &url, std::unique_ptr<content::WebContents> adopted_contents) {
   if (!IsAllowedPeekUrl(url) || !profile_) {
     return;
   }
@@ -578,14 +585,14 @@ void AssPeekWidget::InitWidget(
   params.activatable = views::Widget::InitParams::Activatable::kYes;
   params.shadow_type = views::Widget::InitParams::ShadowType::kNone;
   if (floating) {
-    display::Screen* screen = display::Screen::Get();
+    display::Screen *screen = display::Screen::Get();
     const gfx::Rect work =
         screen->GetDisplayNearestPoint(screen->GetCursorScreenPoint())
             .work_area();
     const int w = std::min(kMaxCardWidth + kCircleBtnSize + kCircleColGap + 16,
                            std::max(460, work.width() - 96));
-    const int h = std::min(kMaxCardHeight + 16,
-                           std::max(360, work.height() - 96));
+    const int h =
+        std::min(kMaxCardHeight + 16, std::max(360, work.height() - 96));
     params.bounds = gfx::Rect(work.x() + (work.width() - w) / 2,
                               work.y() + (work.height() - h) / 2, w, h);
   } else {
@@ -617,14 +624,14 @@ void AssPeekWidget::InitWidget(
   card->SetBorder(
       views::CreateRoundedRectBorder(1, card_radius, palette_.line));
 
-  auto* header = card->AddChildView(std::make_unique<views::BoxLayoutView>());
+  auto *header = card->AddChildView(std::make_unique<views::BoxLayoutView>());
   header->SetOrientation(views::BoxLayout::Orientation::kHorizontal);
   header->SetCrossAxisAlignment(views::BoxLayout::CrossAxisAlignment::kCenter);
   header->SetBetweenChildSpacing(10);
   header->SetPreferredSize(gfx::Size(0, kHeaderHeight));
   header->SetInsideBorderInsets(gfx::Insets::VH(0, 12));
-  header->SetBorder(views::CreateSolidSidedBorder(
-      gfx::Insets::TLBR(0, 0, 1, 0), palette_.line));
+  header->SetBorder(views::CreateSolidSidedBorder(gfx::Insets::TLBR(0, 0, 1, 0),
+                                                  palette_.line));
 
   if (!profile_->IsOffTheRecord()) {
     auto space_btn = std::make_unique<PeekSpacePillButton>(
@@ -635,8 +642,8 @@ void AssPeekWidget::InitWidget(
     RefreshSpaceButtonLabel();
   }
 
-  url_label_ = header->AddChildView(
-      std::make_unique<views::Label>(FormatPeekUrl(url)));
+  url_label_ =
+      header->AddChildView(std::make_unique<views::Label>(FormatPeekUrl(url)));
   url_label_->SetHorizontalAlignment(gfx::ALIGN_LEFT);
   url_label_->SetElideBehavior(gfx::ELIDE_MIDDLE);
   url_label_->SetEnabledColor(palette_.muted);
@@ -667,10 +674,13 @@ void AssPeekWidget::InitWidget(
       u"Open in Split View (Cmd+Opt+O)"));
 
   card_view_ = scrim->AddChildView(std::move(card));
+  card_shadow_ = std::make_unique<views::ViewDecoration>(card_view_);
+  card_shadow_->SetShadow(/*elevation=*/16);
+  card_shadow_->SetRoundedCornerRadius(card_radius);
   actions_view_ = scrim->AddChildView(std::move(actions));
   scrim->SetParts(card_view_, actions_view_);
 
-  views::View* root_ptr = widget_->SetContentsView(std::move(scrim));
+  views::View *root_ptr = widget_->SetContentsView(std::move(scrim));
   if (web_view_->holder()) {
     const float br = static_cast<float>(std::max(1, card_radius - 1));
     web_view_->holder()->SetNativeViewCornerRadii(
@@ -679,11 +689,13 @@ void AssPeekWidget::InitWidget(
   ApplyWebBackground();
   SyncBoundsToContainer();
   widget_->LayoutRootViewIfNecessary();
-  views::Widget* parent_w =
+  views::Widget *parent_w =
       contents_container_ ? contents_container_->GetWidget() : nullptr;
-  reveal_helper_.Prepare(root_ptr, parent_w);
+  RevealConfig reveal_cfg;
+  reveal_cfg.duration = base::Milliseconds(kPeekEnterDurationMs);
+  reveal_helper_.Prepare(root_ptr, parent_w, reveal_cfg);
 
-  if (views::FocusManager* fm = widget_->GetFocusManager()) {
+  if (views::FocusManager *fm = widget_->GetFocusManager()) {
     fm->RegisterAccelerator(ui::Accelerator(ui::VKEY_ESCAPE, ui::EF_NONE),
                             ui::AcceleratorManager::kNormalPriority, this);
 #if BUILDFLAG(IS_MAC)
@@ -693,9 +705,8 @@ void AssPeekWidget::InitWidget(
 #endif
     fm->RegisterAccelerator(ui::Accelerator(ui::VKEY_O, kMod),
                             ui::AcceleratorManager::kNormalPriority, this);
-    fm->RegisterAccelerator(
-        ui::Accelerator(ui::VKEY_O, kMod | ui::EF_ALT_DOWN),
-        ui::AcceleratorManager::kNormalPriority, this);
+    fm->RegisterAccelerator(ui::Accelerator(ui::VKEY_O, kMod | ui::EF_ALT_DOWN),
+                            ui::AcceleratorManager::kNormalPriority, this);
   }
 
   if (floating) {
@@ -721,7 +732,7 @@ void AssPeekWidget::PromoteInternal(bool in_split) {
   }
   closing_ = true;
 
-  BrowserWindowInterface* target_browser = browser_;
+  BrowserWindowInterface *target_browser = browser_;
   const bool was_floating = (browser_ == nullptr);
   if (!target_browser) {
     target_browser =
@@ -733,7 +744,8 @@ void AssPeekWidget::PromoteInternal(bool in_split) {
   }
   if (!target_browser || !target_browser->GetTabStripModel()) {
     CloseForBrowser(browser_);
-    if (was_floating) CloseFloating();
+    if (was_floating)
+      CloseFloating();
     return;
   }
 
@@ -748,21 +760,21 @@ void AssPeekWidget::PromoteInternal(bool in_split) {
                                 ? peek_contents_->GetVisibleURL()
                                 : peek_contents_->GetLastCommittedURL();
 
-  TabStripModel* model = target_browser->GetTabStripModel();
+  TabStripModel *model = target_browser->GetTabStripModel();
   if (!profile_->IsOffTheRecord() && !target_space_id_.empty()) {
     ass_webui::SwitchBrowserToSpace(target_browser, target_space_id_);
   }
-  content::WebContents* base_wc =
+  content::WebContents *base_wc =
       in_split ? model->GetActiveWebContents() : nullptr;
 
   int insert_at = model->active_index() != TabStripModel::kNoTab
                       ? model->active_index() + 1
                       : model->count();
-  content::WebContents* raw_wc = peek_contents_.get();
+  content::WebContents *raw_wc = peek_contents_.get();
   model->InsertWebContentsAt(insert_at, std::move(peek_contents_),
                              AddTabTypes::ADD_ACTIVE);
 
-  content::WebContents* final_wc = raw_wc;
+  content::WebContents *final_wc = raw_wc;
   if (!profile_->IsOffTheRecord() && !target_space_id_.empty()) {
     final_wc = ass_webui::MoveOrAssignTabToSpace(
         target_browser, model->GetIndexOfWebContents(raw_wc), target_space_id_,
@@ -774,7 +786,7 @@ void AssPeekWidget::PromoteInternal(bool in_split) {
 
   // Ensure Retina favicon is attached, fetched, and pushed to sidebar.
   favicon::CreateContentFaviconDriverForWebContents(final_wc);
-  if (auto* driver = favicon::ContentFaviconDriver::FromWebContents(final_wc)) {
+  if (auto *driver = favicon::ContentFaviconDriver::FromWebContents(final_wc)) {
     const GURL fetch_url = final_wc->GetLastCommittedURL().is_valid()
                                ? final_wc->GetLastCommittedURL()
                                : promoted_url;
@@ -782,7 +794,8 @@ void AssPeekWidget::PromoteInternal(bool in_split) {
       driver->FetchFavicon(fetch_url, /*is_same_document=*/false);
     }
   }
-  if (final_wc && model->GetIndexOfWebContents(final_wc) != TabStripModel::kNoTab) {
+  if (final_wc &&
+      model->GetIndexOfWebContents(final_wc) != TabStripModel::kNoTab) {
     model->UpdateWebContentsState(final_wc, TabChangeType::kAll);
   }
 
@@ -832,6 +845,43 @@ void AssPeekWidget::Dismiss() {
     return;
   }
   closing_ = true;
+  close_timer_.Stop();
+  views::View *root = widget_ ? widget_->GetContentsView() : nullptr;
+  if (!root || !root->layer()) {
+    FinishDismiss();
+    return;
+  }
+  const bool rich = gfx::Animation::ShouldRenderRichAnimation();
+  const base::TimeDelta dur =
+      base::Milliseconds(rich ? kPeekExitDurationMs : 100);
+  {
+    ui::Layer *layer = root->layer();
+    ui::ScopedLayerAnimationSettings settings(layer->GetAnimator());
+    settings.SetPreemptionStrategy(
+        ui::LayerAnimator::IMMEDIATELY_ANIMATE_TO_NEW_TARGET);
+    settings.SetTransitionDuration(dur);
+    settings.SetTweenType(gfx::Tween::EASE_OUT_3);
+    layer->SetOpacity(0.0f);
+  }
+  if (rich && card_view_ && card_view_->layer()) {
+    const gfx::Rect bounds = card_view_->GetLocalBounds();
+    if (!bounds.IsEmpty()) {
+      ui::Layer *card_layer = card_view_->layer();
+      ui::ScopedLayerAnimationSettings settings(card_layer->GetAnimator());
+      settings.SetPreemptionStrategy(
+          ui::LayerAnimator::IMMEDIATELY_ANIMATE_TO_NEW_TARGET);
+      settings.SetTransitionDuration(dur);
+      settings.SetTweenType(gfx::Tween::EASE_OUT_3);
+      card_layer->SetTransform(
+          gfx::GetScaleTransform(bounds.CenterPoint(), 0.96f));
+    }
+  }
+  close_timer_.Start(FROM_HERE, dur + base::Milliseconds(10),
+                     base::BindOnce(&AssPeekWidget::FinishDismiss,
+                                    weak_factory_.GetWeakPtr()));
+}
+
+void AssPeekWidget::FinishDismiss() {
   if (browser_) {
     CloseForBrowser(browser_);
   } else {
@@ -844,8 +894,8 @@ void AssPeekWidget::PostPromoteToTab() {
     return;
   }
   base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-      FROM_HERE, base::BindOnce(&AssPeekWidget::PromoteToTab,
-                                weak_factory_.GetWeakPtr()));
+      FROM_HERE,
+      base::BindOnce(&AssPeekWidget::PromoteToTab, weak_factory_.GetWeakPtr()));
 }
 
 void AssPeekWidget::PostPromoteToSplitView() {
@@ -869,7 +919,7 @@ void AssPeekWidget::PostDismiss() {
 void AssPeekWidget::RenderViewReady() { ApplyWebBackground(); }
 
 void AssPeekWidget::DidFinishNavigation(
-    content::NavigationHandle* navigation_handle) {
+    content::NavigationHandle *navigation_handle) {
   ApplyWebBackground();
   if (navigation_handle && navigation_handle->IsInPrimaryMainFrame()) {
     UpdateUrlBar();
@@ -883,8 +933,7 @@ void AssPeekWidget::DidFirstVisuallyNonEmptyPaint() {
 void AssPeekWidget::LoadProgressChanged(double progress) { UpdateUrlBar(); }
 
 content::KeyboardEventProcessingResult AssPeekWidget::PreHandleKeyboardEvent(
-    content::WebContents* source,
-    const input::NativeWebKeyboardEvent& event) {
+    content::WebContents *source, const input::NativeWebKeyboardEvent &event) {
   if (event.GetType() == blink::WebInputEvent::Type::kRawKeyDown ||
       event.GetType() == blink::WebInputEvent::Type::kKeyDown) {
     const int mods = event.GetModifiers() & blink::WebInputEvent::kKeyModifiers;
@@ -915,8 +964,7 @@ content::KeyboardEventProcessingResult AssPeekWidget::PreHandleKeyboardEvent(
 }
 
 bool AssPeekWidget::HandleKeyboardEvent(
-    content::WebContents* source,
-    const input::NativeWebKeyboardEvent& event) {
+    content::WebContents *source, const input::NativeWebKeyboardEvent &event) {
   if (event.GetType() == blink::WebInputEvent::Type::kRawKeyDown ||
       event.GetType() == blink::WebInputEvent::Type::kKeyDown) {
     const int mods = event.GetModifiers() & blink::WebInputEvent::kKeyModifiers;
@@ -947,10 +995,9 @@ bool AssPeekWidget::HandleKeyboardEvent(
       event, widget_ ? widget_->GetFocusManager() : nullptr);
 }
 
-content::WebContents* AssPeekWidget::OpenURLFromTab(
-    content::WebContents*,
-    const content::OpenURLParams& params,
-    base::OnceCallback<void(content::NavigationHandle&)>) {
+content::WebContents *AssPeekWidget::OpenURLFromTab(
+    content::WebContents *, const content::OpenURLParams &params,
+    base::OnceCallback<void(content::NavigationHandle &)>) {
   if (!peek_contents_ || params.url.is_empty() ||
       !IsAllowedPeekUrl(params.url)) {
     return nullptr;
@@ -963,21 +1010,31 @@ content::WebContents* AssPeekWidget::OpenURLFromTab(
   return peek_contents_.get();
 }
 
-void AssPeekWidget::CloseContents(content::WebContents*) { PostDismiss(); }
+void AssPeekWidget::CloseContents(content::WebContents *) { PostDismiss(); }
 
-void AssPeekWidget::OnViewBoundsChanged(views::View*) {
+void AssPeekWidget::RunFileChooser(
+    content::RenderFrameHost *render_frame_host,
+    scoped_refptr<content::FileSelectListener> listener,
+    const blink::mojom::FileChooserParams &params) {
+  FileSelectHelper::RunFileChooser(render_frame_host, std::move(listener),
+                                   params);
+}
+
+void AssPeekWidget::OnViewBoundsChanged(views::View *) {
   SyncBoundsToContainer();
 }
 
-void AssPeekWidget::OnViewIsDeleting(views::View*) {
+void AssPeekWidget::OnViewIsDeleting(views::View *) {
   container_observation_.Reset();
   contents_container_ = nullptr;
   Dismiss();
 }
 
-void AssPeekWidget::OnWidgetDestroying(views::Widget*) {
+void AssPeekWidget::OnWidgetDestroying(views::Widget *) {
   widget_observation_.Reset();
+  close_timer_.Stop();
   reveal_helper_.Reset();
+  card_shadow_.reset();
   space_menu_runner_.reset();
   space_menu_model_.reset();
   favicon_observation_.Reset();
@@ -1006,7 +1063,7 @@ void AssPeekWidget::OnWidgetDestroying(views::Widget*) {
   }
   if (!closing_) {
     closing_ = true;
-    BrowserWindowInterface* browser = browser_;
+    BrowserWindowInterface *browser = browser_;
     browser_ = nullptr;
     if (browser) {
       ActivePeekWidgets().erase(browser);
@@ -1016,7 +1073,7 @@ void AssPeekWidget::OnWidgetDestroying(views::Widget*) {
   }
 }
 
-bool AssPeekWidget::AcceleratorPressed(const ui::Accelerator& accelerator) {
+bool AssPeekWidget::AcceleratorPressed(const ui::Accelerator &accelerator) {
   if (accelerator.key_code() == ui::VKEY_ESCAPE) {
     PostDismiss();
     return true;
@@ -1039,7 +1096,8 @@ bool AssPeekWidget::CanHandleAccelerators() const {
 
 void AssPeekWidget::ApplyWebBackground() {
   if (peek_contents_) {
-    ApplyWebContentsBackground(peek_contents_.get(), SK_ColorWHITE);
+    ApplyWebContentsBackingColor(peek_contents_.get(),
+                                 palette_.dark ? palette_.page : SK_ColorWHITE);
   }
 }
 
@@ -1057,12 +1115,13 @@ void AssPeekWidget::OpenSpaceSelectorMenu() {
   space_menu_model_ = std::make_unique<ui::SimpleMenuModel>(this);
   menu_space_ids_.clear();
 
-  const base::ListValue spaces = ass_webui::LoadSpacesList(profile_->GetPrefs());
+  const base::ListValue spaces =
+      ass_webui::LoadSpacesList(profile_->GetPrefs());
   int idx = 0;
-  for (const base::Value& entry : spaces) {
-    const base::DictValue* sp = entry.GetIfDict();
-    const std::string* id = sp ? sp->FindString("id") : nullptr;
-    const std::string* name = sp ? sp->FindString("name") : nullptr;
+  for (const base::Value &entry : spaces) {
+    const base::DictValue *sp = entry.GetIfDict();
+    const std::string *id = sp ? sp->FindString("id") : nullptr;
+    const std::string *name = sp ? sp->FindString("name") : nullptr;
     if (!id || id->empty()) {
       continue;
     }
@@ -1088,7 +1147,7 @@ void AssPeekWidget::RefreshSpaceButtonLabel() {
   }
   const std::string name =
       ResolveSpaceDisplayName(profile_->GetPrefs(), target_space_id_);
-  static_cast<PeekSpacePillButton*>(space_btn_.get())->SetSpaceName(name);
+  static_cast<PeekSpacePillButton *>(space_btn_.get())->SetSpaceName(name);
 }
 
 bool AssPeekWidget::IsCommandIdChecked(int command_id) const {
@@ -1106,11 +1165,9 @@ void AssPeekWidget::ExecuteCommand(int command_id, int /*event_flags*/) {
   RefreshSpaceButtonLabel();
 }
 
-void AssPeekWidget::OnFaviconUpdated(favicon::FaviconDriver*,
-                                     NotificationIconType,
-                                     const GURL&,
-                                     bool,
-                                     const gfx::Image&) {
+void AssPeekWidget::OnFaviconUpdated(favicon::FaviconDriver *,
+                                     NotificationIconType, const GURL &, bool,
+                                     const gfx::Image &) {
   // Intentionally observed so ContentFaviconDriver stays active until
   // promoted to TabStripModel.
 }
@@ -1123,7 +1180,7 @@ void AssPeekWidget::UpdateUrlBar() {
 
 // ---- PeekAltClickTracker ---------------------------------------------------
 
-PeekAltClickTracker::PeekAltClickTracker(BrowserWindowInterface* browser)
+PeekAltClickTracker::PeekAltClickTracker(BrowserWindowInterface *browser)
     : browser_(browser) {}
 
 PeekAltClickTracker::~PeekAltClickTracker() {
@@ -1131,8 +1188,8 @@ PeekAltClickTracker::~PeekAltClickTracker() {
   rwh_observation_.Reset();
 }
 
-void PeekAltClickTracker::OnTargetURLUpdated(content::WebContents* source,
-                                             const GURL& url) {
+void PeekAltClickTracker::OnTargetURLUpdated(content::WebContents *source,
+                                             const GURL &url) {
   if (source && source != web_contents()) {
     input_observation_.Reset();
     rwh_observation_.Reset();
@@ -1145,12 +1202,12 @@ void PeekAltClickTracker::OnTargetURLUpdated(content::WebContents* source,
 void PeekAltClickTracker::ObserveCurrentRwh() {
   input_observation_.Reset();
   rwh_observation_.Reset();
-  content::WebContents* wc = web_contents();
+  content::WebContents *wc = web_contents();
   if (!wc || wc->IsBeingDestroyed()) {
     return;
   }
-  content::RenderFrameHost* rfh = wc->GetPrimaryMainFrame();
-  content::RenderWidgetHost* rwh = rfh ? rfh->GetRenderWidgetHost() : nullptr;
+  content::RenderFrameHost *rfh = wc->GetPrimaryMainFrame();
+  content::RenderWidgetHost *rwh = rfh ? rfh->GetRenderWidgetHost() : nullptr;
   if (!rwh) {
     return;
   }
@@ -1158,8 +1215,8 @@ void PeekAltClickTracker::ObserveCurrentRwh() {
   input_observation_.Observe(rwh);
 }
 
-void PeekAltClickTracker::RenderFrameHostChanged(content::RenderFrameHost*,
-                                                 content::RenderFrameHost*) {
+void PeekAltClickTracker::RenderFrameHostChanged(content::RenderFrameHost *,
+                                                 content::RenderFrameHost *) {
   hovered_url_ = GURL();
   mod_down_ = false;
   ObserveCurrentRwh();
@@ -1173,7 +1230,7 @@ void PeekAltClickTracker::WebContentsDestroyed() {
 }
 
 void PeekAltClickTracker::RenderWidgetHostDestroyed(
-    content::RenderWidgetHost* host) {
+    content::RenderWidgetHost *host) {
   if (input_observation_.IsObservingSource(host)) {
     input_observation_.Reset();
   }
@@ -1186,34 +1243,32 @@ bool PeekAltClickTracker::IsPeekEnabled() const {
   if (!browser_ || !browser_->GetProfile()) {
     return false;
   }
-  const PrefService* prefs = browser_->GetProfile()->GetPrefs();
+  const PrefService *prefs = browser_->GetProfile()->GetPrefs();
   return !prefs || prefs->GetBoolean(ass_webui::kPrefPeekEnabled);
 }
 
-void PeekAltClickTracker::OnInputEvent(const content::RenderWidgetHost&,
-                                       const blink::WebInputEvent& event,
+void PeekAltClickTracker::OnInputEvent(const content::RenderWidgetHost &,
+                                       const blink::WebInputEvent &event,
                                        InputEventSource) {
   const blink::WebInputEvent::Type type = event.GetType();
   if (type != blink::WebInputEvent::Type::kMouseDown &&
       type != blink::WebInputEvent::Type::kMouseUp) {
     return;
   }
-  const auto& me = static_cast<const blink::WebMouseEvent&>(event);
+  const auto &me = static_cast<const blink::WebMouseEvent &>(event);
   if (me.button != blink::WebMouseEvent::Button::kLeft) {
     mod_down_ = false;
     return;
   }
   const int mods = me.GetModifiers();
-  const bool alt_only =
-      (mods & blink::WebInputEvent::kAltKey) != 0 &&
-      (mods & (blink::WebInputEvent::kShiftKey |
-               blink::WebInputEvent::kControlKey |
-               blink::WebInputEvent::kMetaKey)) == 0;
-  const bool shift_only =
-      (mods & blink::WebInputEvent::kShiftKey) != 0 &&
-      (mods & (blink::WebInputEvent::kAltKey |
-               blink::WebInputEvent::kControlKey |
-               blink::WebInputEvent::kMetaKey)) == 0;
+  const bool alt_only = (mods & blink::WebInputEvent::kAltKey) != 0 &&
+                        (mods & (blink::WebInputEvent::kShiftKey |
+                                 blink::WebInputEvent::kControlKey |
+                                 blink::WebInputEvent::kMetaKey)) == 0;
+  const bool shift_only = (mods & blink::WebInputEvent::kShiftKey) != 0 &&
+                          (mods & (blink::WebInputEvent::kAltKey |
+                                   blink::WebInputEvent::kControlKey |
+                                   blink::WebInputEvent::kMetaKey)) == 0;
   const bool peek_mod = alt_only || shift_only;
   if (type == blink::WebInputEvent::Type::kMouseDown) {
     mod_down_ = peek_mod;
@@ -1238,14 +1293,14 @@ void PeekAltClickTracker::OnInputEvent(const content::RenderWidgetHost&,
   }
 }
 
-void PeekAltClickTracker::PostShowPeek(const GURL& url) {
+void PeekAltClickTracker::PostShowPeek(const GURL &url) {
   if (!browser_ || !IsPeekEnabled()) {
     return;
   }
   AssPeekWidget::ShowForBrowser(browser_, nullptr, url);
 }
 
-bool PeekAltClickTracker::ShouldInterceptDownload(const GURL& url) {
+bool PeekAltClickTracker::ShouldInterceptDownload(const GURL &url) {
   if (!IsPeekEnabled()) {
     return false;
   }
@@ -1257,8 +1312,7 @@ bool PeekAltClickTracker::ShouldInterceptDownload(const GURL& url) {
     return true;
   }
   if (!last_mod_click_time_.is_null() &&
-      now <= last_mod_click_time_ + base::Seconds(2) &&
-      IsAllowedPeekUrl(url)) {
+      now <= last_mod_click_time_ + base::Seconds(2) && IsAllowedPeekUrl(url)) {
     last_mod_click_time_ = base::TimeTicks();
     base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
         FROM_HERE, base::BindOnce(&PeekAltClickTracker::PostShowPeek,
@@ -1269,30 +1323,27 @@ bool PeekAltClickTracker::ShouldInterceptDownload(const GURL& url) {
 }
 
 bool PeekAltClickTracker::ShouldInterceptOpenUrl(
-    content::WebContents* source,
-    const GURL& url,
-    WindowOpenDisposition disposition,
-    ui::PageTransition transition) {
+    content::WebContents *source, const GURL &url,
+    WindowOpenDisposition disposition, ui::PageTransition transition) {
   if (!IsPeekEnabled() || !IsAllowedPeekUrl(url)) {
     return false;
   }
   const base::TimeTicks now = base::TimeTicks::Now();
-  const bool recent_mod_click =
-      !last_mod_click_time_.is_null() &&
-      now <= last_mod_click_time_ + base::Seconds(2);
+  const bool recent_mod_click = !last_mod_click_time_.is_null() &&
+                                now <= last_mod_click_time_ + base::Seconds(2);
   const bool new_tab_link =
       source && source->GetVisibleURL().SchemeIsHTTPOrHTTPS() &&
       ui::PageTransitionCoreTypeIs(transition, ui::PAGE_TRANSITION_LINK) &&
-      (disposition == WindowOpenDisposition::NEW_FOREGROUND_TAB ||
-       disposition == WindowOpenDisposition::NEW_WINDOW ||
-       disposition == WindowOpenDisposition::NEW_POPUP);
+      (disposition == WindowOpenDisposition::kNewForegroundTab ||
+       disposition == WindowOpenDisposition::kNewWindow ||
+       disposition == WindowOpenDisposition::kNewPopup);
   if ((suppressed_url_.is_valid() && url == suppressed_url_ &&
        now <= suppressed_until_) ||
       new_tab_link ||
       (recent_mod_click &&
-       (disposition == WindowOpenDisposition::NEW_WINDOW ||
-        disposition == WindowOpenDisposition::NEW_FOREGROUND_TAB ||
-        disposition == WindowOpenDisposition::NEW_BACKGROUND_TAB))) {
+       (disposition == WindowOpenDisposition::kNewWindow ||
+        disposition == WindowOpenDisposition::kNewForegroundTab ||
+        disposition == WindowOpenDisposition::kNewBackgroundTab))) {
     suppressed_url_ = GURL();
     suppressed_until_ = base::TimeTicks();
     last_mod_click_time_ = base::TimeTicks();
@@ -1304,24 +1355,22 @@ bool PeekAltClickTracker::ShouldInterceptOpenUrl(
   return false;
 }
 
-content::WebContents* PeekAltClickTracker::MaybeInterceptNewContents(
-    content::WebContents* source,
-    std::unique_ptr<content::WebContents>& new_contents,
-    const GURL& target_url,
-    WindowOpenDisposition disposition,
-    bool user_gesture) {
+content::WebContents *PeekAltClickTracker::MaybeInterceptNewContents(
+    content::WebContents *source,
+    std::unique_ptr<content::WebContents> &new_contents, const GURL &target_url,
+    WindowOpenDisposition disposition, bool user_gesture) {
   if (!browser_ || !IsPeekEnabled() || !user_gesture || !new_contents ||
       !source || !source->GetVisibleURL().SchemeIsHTTPOrHTTPS() ||
       !IsAllowedPeekUrl(target_url)) {
     return nullptr;
   }
-  if (disposition != WindowOpenDisposition::NEW_FOREGROUND_TAB &&
-      disposition != WindowOpenDisposition::NEW_WINDOW &&
-      disposition != WindowOpenDisposition::NEW_POPUP) {
+  if (disposition != WindowOpenDisposition::kNewForegroundTab &&
+      disposition != WindowOpenDisposition::kNewWindow &&
+      disposition != WindowOpenDisposition::kNewPopup) {
     return nullptr;
   }
   return AssPeekWidget::ShowAdoptedForBrowser(browser_, std::move(new_contents),
                                               target_url);
 }
 
-}  // namespace ass_sidebar
+} // namespace ass_sidebar

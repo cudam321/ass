@@ -10,6 +10,7 @@
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/scoped_observation.h"
+#include "base/time/time.h"
 #include "chrome/browser/ass_sidebar/ass_chrome_web_delegate.h"
 #include "chrome/browser/ass_sidebar/ass_popup_helpers.h"
 #include "content/public/browser/web_contents_observer.h"
@@ -40,7 +41,8 @@ class AssPopoverWidget : public views::ViewObserver,
                              const gfx::Point& anchor_screen_pt,
                              bool sidebar_is_right,
                              const std::string& kind,
-                             const std::string& param = "");
+                             const std::string& param = "",
+                             bool from_top_bar = false);
   static void CloseForBrowser(BrowserWindowInterface* browser);
   static bool IsOpenForBrowser(BrowserWindowInterface* browser);
 
@@ -49,7 +51,8 @@ class AssPopoverWidget : public views::ViewObserver,
                    const gfx::Point& anchor_screen_pt,
                    bool sidebar_is_right,
                    const std::string& kind,
-                   const std::string& param);
+                   const std::string& param,
+                   bool from_top_bar = false);
   AssPopoverWidget(const AssPopoverWidget&) = delete;
   AssPopoverWidget& operator=(const AssPopoverWidget&) = delete;
   ~AssPopoverWidget() override;
@@ -87,13 +90,18 @@ class AssPopoverWidget : public views::ViewObserver,
   raw_ptr<views::View> window_anchor_ = nullptr;
   gfx::Point anchor_screen_pt_;
   bool sidebar_is_right_ = false;
+  bool from_top_bar_ = false;
   bool is_menu_ = false;
+  std::string kind_;
+  std::string param_;
   std::unique_ptr<views::Widget> widget_;
   raw_ptr<views::WebView> web_view_ = nullptr;
   AssChromeWebDelegate web_delegate_;
   AssPopupRevealHelper reveal_helper_;
   bool activated_once_ = false;
   bool closing_ = false;
+  bool dismiss_from_blur_ = false;
+  base::TimeTicks shown_at_;
 
   base::ScopedObservation<views::View, views::ViewObserver> anchor_observation_{
       this};

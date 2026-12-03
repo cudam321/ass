@@ -27,6 +27,8 @@
 #include "components/prefs/pref_service.h"
 #include "components/zoom/zoom_controller.h"
 #include "content/public/browser/navigation_handle.h"
+#include "content/public/browser/render_frame_host.h"
+#include "content/public/browser/render_widget_host_view.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "content/public/browser/web_contents_user_data.h"
@@ -374,7 +376,7 @@ void OpenOrFocusAssPage(BrowserWindowInterface *browser,
   }
   NavigateParams params(browser, GURL(url_str),
                         ui::PAGE_TRANSITION_AUTO_BOOKMARK);
-  params.disposition = WindowOpenDisposition::NEW_FOREGROUND_TAB;
+  params.disposition = WindowOpenDisposition::kNewForegroundTab;
   Navigate(&params);
 }
 
@@ -385,7 +387,8 @@ bool CopyActiveTabCleanUrl(BrowserWindowInterface *browser) {
   content::WebContents *active =
       browser->GetTabStripModel()->GetActiveWebContents();
   if (!active || !active->GetVisibleURL().is_valid() ||
-      active->GetVisibleURL().is_empty()) {
+      active->GetVisibleURL().is_empty() ||
+      IsAssBlankStartUrl(active->GetVisibleURL())) {
     return false;
   }
   ui::ScopedClipboardWriter writer(ui::ClipboardBuffer::kCopyPaste);
@@ -401,7 +404,8 @@ bool CopyActiveTabForAi(BrowserWindowInterface *browser) {
   content::WebContents *active =
       browser->GetTabStripModel()->GetActiveWebContents();
   if (!active || !active->GetVisibleURL().is_valid() ||
-      active->GetVisibleURL().is_empty()) {
+      active->GetVisibleURL().is_empty() ||
+      IsAssBlankStartUrl(active->GetVisibleURL())) {
     return false;
   }
   const std::string title =
@@ -454,17 +458,26 @@ void AssWebUIController::RegisterProfilePrefs(
   registry->RegisterStringPref(kPrefTabsAutoArchive, "24h");
   registry->RegisterBooleanPref(kPrefTabsSplitEdgeDrag, true);
   registry->RegisterBooleanPref(kPrefTabsDuplicateShield, true);
+  registry->RegisterDoublePref(kPrefTabsSwipeSensitivity, 0.72);
 
   registry->RegisterStringPref(kPrefPrivacyShieldLevel, "standard");
   registry->RegisterBooleanPref(kPrefPrivacyStripTracking, true);
   registry->RegisterBooleanPref(kPrefPrivacyPrivateStrict, true);
   registry->RegisterListPref(kPrefPrivacyShieldAllowlist);
+  registry->RegisterBooleanPref(kPrefPrivacyStrictPqMode, false);
+  registry->RegisterListPref(kPrefPrivacyStrictPqAllowlist);
+  registry->RegisterBooleanPref(kPrefPrivacyCnsa2Enabled, false);
 
   registry->RegisterStringPref(kPrefPerfSleepPolicy, "balanced");
   registry->RegisterBooleanPref(kPrefPerfRamInspector, true);
   registry->RegisterStringPref(kPrefAgentScope, "this_tab");
   registry->RegisterStringPref(kPrefSyncServerUrl, std::string());
   registry->RegisterStringPref(kPrefSyncDeviceName, "macbook-pro");
+  registry->RegisterIntegerPref(kPrefSyncLastRevision, 0);
+  registry->RegisterIntegerPref(kPrefUpdaterLastEpoch, 0);
+  registry->RegisterStringPref(kPrefUpdaterLastAppVersion, std::string());
+  registry->RegisterInt64Pref(kPrefUpdaterLastCheckedUnix, 0);
+  registry->RegisterStringPref(kPrefUpdaterLastTls, std::string());
   registry->RegisterStringPref(kPrefSearchEngine, "google");
   registry->RegisterBooleanPref(kPrefShortcutSidebar, true);
   registry->RegisterBooleanPref(kPrefShortcutCommandBar, true);
@@ -497,6 +510,20 @@ AssWebUIController::AssWebUIController(content::WebUI *web_ui, const GURL &url)
   }
 
   Profile *profile = Profile::FromBrowserContext(context);
+  if (host == kChromeStartHost) {
+    if (content::WebContents *wc = web_ui->GetWebContents()) {
+      const SkColor page_bg = ResolveActiveSpacePageBackground(profile);
+      wc->SetPageBaseBackgroundColor(page_bg);
+      if (content::RenderWidgetHostView *rwhv = wc->GetRenderWidgetHostView()) {
+        rwhv->SetBackgroundColor(page_bg);
+      }
+      if (content::RenderFrameHost *rfh = wc->GetPrimaryMainFrame()) {
+        if (content::RenderWidgetHostView *rwhv = rfh->GetView()) {
+          rwhv->SetBackgroundColor(page_bg);
+        }
+      }
+    }
+  }
   const bool welcome_completed =
       profile && profile->GetPrefs() &&
       profile->GetPrefs()->GetBoolean(kPrefWelcomeCompleted);

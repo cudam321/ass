@@ -21,6 +21,8 @@ def main() -> None:
     assets = [("kTokensCss", args.tokens)]
     for symbol, rel_path in [
         ("kApplyJs", "apply.js"),
+        ("kColorPickerCss", "color-picker.css"),
+        ("kColorPickerJs", "color-picker.js"),
         ("kDotArtJs", "dot-art.js"),
         ("kIconChromeSvg", os.path.join("icons", "chrome.svg")),
         ("kIconSafariSvg", os.path.join("icons", "safari.svg")),

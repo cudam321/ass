@@ -44,22 +44,34 @@ kbd {
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
-    transition-duration: 0ms !important;
     animation: none !important;
+    scroll-behavior: auto !important;
   }
+  .field {
+    transition-duration: 0ms;
+  }
+  .key, .link {
+    transition-property: background-color, color, box-shadow;
+  }
+  .key:active, .link:active {
+    scale: none;
+  }
+}
+:root.is-blending,
+:root.is-blending * {
+  transition-property: transform, opacity, scale !important;
 }
 /* ---- End shared base ---- */
 
 html, body { height: 100%; }
 body {
   display: grid;
-  overflow: hidden;
+  overflow: hidden auto;
   user-select: none;
 }
 
 /* Nothing shows until the start page preferences are read, so nothing moves in late. */
-body:not([data-ready]) .start,
-body:not([data-ready]) .customize { visibility: hidden; }
+body:not([data-ready]) .start { visibility: hidden; }
 
 .field {
   position: fixed;
@@ -69,13 +81,45 @@ body:not([data-ready]) .customize { visibility: hidden; }
   display: block;
   pointer-events: none;
   opacity: 0;
-  transition: opacity 700ms ease-out;
+  transition: opacity 150ms var(--ease-out);
 }
 body[data-ready] .field { opacity: 1; }
 
+/* A picture shown as it is. It covers the window under a wash of the ground,
+ * heavier behind the field, so the clock and the field read on any picture
+ * in a light tone and in a dark one. */
+.photo {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: cover;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 180ms var(--ease-out);
+}
+body[data-ready] .photo[data-shown] { opacity: 1; }
+.scrim {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(
+      ellipse min(46vw, 560px) min(38vh, 320px) at 50% 50%,
+      color-mix(in srgb, var(--ground) 42%, transparent),
+      transparent
+    ),
+    color-mix(in srgb, var(--ground) 24%, transparent);
+}
+body[data-photo] .clock {
+  text-shadow: 0 1px 22px color-mix(in srgb, var(--ground) 80%, transparent);
+}
+body[data-photo] .clock-date { color: var(--ink); }
+
 .start {
   position: relative;
-  z-index: 1;
+  z-index: 2;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -84,16 +128,6 @@ body[data-ready] .field { opacity: 1; }
   padding: 48px 24px 72px;
   min-height: 0;
 }
-
-/* Staged entrance, once per load: clock, art, field, links, then Customize. */
-@keyframes rise {
-  from { opacity: 0; translate: 0 8px; }
-}
-body[data-ready] .rise { animation: rise 520ms var(--ease-out) backwards; }
-body[data-ready] .hero { animation-delay: 60ms; }
-body[data-ready] .ask { animation-delay: 120ms; }
-body[data-ready] .extras { animation-delay: 200ms; }
-body[data-ready] .customize { animation-delay: 300ms; }
 
 .clock {
   display: flex;
@@ -140,10 +174,12 @@ body[data-clock] .hero { width: 132px; height: 132px; }
   color: var(--muted);
   cursor: text;
   transition:
-    box-shadow var(--dur-fast) ease-out,
-    color var(--dur-fast) ease-out;
+    box-shadow var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out);
 }
-.ask:hover { box-shadow: var(--pop); color: var(--ink); }
+@media (hover: hover) and (pointer: fine) {
+  .ask:hover { box-shadow: var(--pop); color: var(--ink); }
+}
 .ask:focus-within {
   color: var(--ink);
   box-shadow: var(--pop), 0 0 0 1.5px var(--ink);
@@ -178,18 +214,20 @@ body[data-clock] .hero { width: 132px; height: 132px; }
   font-variant-numeric: tabular-nums;
   color: var(--muted);
   transition:
-    background-color var(--dur-fast) ease-out,
-    color var(--dur-fast) ease-out,
+    background-color var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out),
     scale var(--dur-fast) var(--ease-out);
 }
 .key::after { content: ""; position: absolute; inset: -8px -4px; }
-.key:hover { background: var(--hover); color: var(--ink); }
+@media (hover: hover) and (pointer: fine) {
+  .key:hover { background: var(--hover); color: var(--ink); }
+}
 .key:active { scale: 0.96; }
 
 /* ---- Suggestions: the field's own surface, hung 8 px under it ---- */
 .suggest {
   --suggest-pad: 6px;
-  --suggest-r: 16px;
+  --suggest-r: max(calc(var(--radius) + 6px), 10px);
   position: absolute;
   top: calc(100% + 8px);
   left: 0;
@@ -207,13 +245,10 @@ body[data-clock] .hero { width: 132px; height: 132px; }
   box-shadow: var(--pop);
   user-select: none;
   opacity: 1;
-  translate: 0 0;
-  transition:
-    opacity var(--dur-med) var(--ease-out),
-    translate var(--dur-med) var(--ease-out);
+  transition: opacity 90ms var(--ease-out);
 }
 @starting-style {
-  .suggest { opacity: 0; translate: 0 -4px; }
+  .suggest { opacity: 0; }
 }
 .suggest .group + .group { margin-top: 2px; }
 .suggest .group-label {
@@ -235,7 +270,7 @@ body[data-clock] .hero { width: 132px; height: 132px; }
   color: var(--ink);
   cursor: default;
   scroll-margin: var(--suggest-pad);
-  transition: background-color 80ms ease-out;
+  transition: background-color 80ms var(--ease-out);
 }
 .suggest .row[aria-selected="true"] { background: var(--active); }
 .suggest .row-ico {
@@ -265,7 +300,7 @@ body[data-clock] .hero { width: 132px; height: 132px; }
   white-space: nowrap;
 }
 .suggest .row-title { flex: 0 1 auto; }
-.suggest .row-sub { flex: 0 10 auto; font-size: 12px; color: var(--muted); }
+.suggest .row-sub { flex: 0 2 auto; max-width: 45%; font-size: 12px; color: var(--muted); }
 .suggest .row-verb { color: var(--muted); }
 .suggest .row-title mark { background: none; color: inherit; font-weight: 600; }
 .suggest .row-hint {
@@ -273,7 +308,7 @@ body[data-clock] .hero { width: 132px; height: 132px; }
   font-size: 11.5px;
   color: var(--muted);
   opacity: 0;
-  transition: opacity var(--dur-fast) ease-out;
+  transition: opacity var(--dur-fast) var(--ease-out);
 }
 .suggest .row[aria-selected="true"] .row-hint { opacity: 1; }
 
@@ -287,9 +322,10 @@ body[data-clock] .hero { width: 132px; height: 132px; }
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
-  gap: 6px;
+  gap: 8px 6px;
 }
-.link, .customize {
+.link {
+  position: relative;
   height: 32px;
   padding: 0 13px 0 11px;
   border-radius: 999px;
@@ -303,27 +339,16 @@ body[data-clock] .hero { width: 132px; height: 132px; }
   color: var(--ink);
   text-decoration: none;
   transition:
-    box-shadow var(--dur-fast) ease-out,
+    box-shadow var(--dur-fast) var(--ease-out),
     scale var(--dur-fast) var(--ease-out);
 }
-.link svg, .customize svg { width: 14px; height: 14px; color: var(--muted); }
-.link svg .knob, .customize svg .knob { fill: var(--raised); }
-.link:hover, .customize:hover { box-shadow: var(--pop); }
-.link:active, .customize:active { scale: 0.96; }
-.tip {
-  font-size: 12px;
-  color: var(--muted);
+.link::after { content: ""; position: absolute; inset: -4px -2px; }
+.link svg { width: 14px; height: 14px; color: var(--muted); }
+.link svg .knob { fill: var(--raised); }
+@media (hover: hover) and (pointer: fine) {
+  .link:hover { box-shadow: var(--pop); }
 }
-.tip kbd { font-weight: 550; color: var(--ink); }
-
-.customize {
-  position: fixed;
-  right: 16px;
-  bottom: 16px;
-  z-index: 1;
-  height: 30px;
-  font-size: 12px;
-}
+.link:active { scale: 0.96; }
 
 @media (max-height: 560px) {
   .clock-time { font-size: 52px; }

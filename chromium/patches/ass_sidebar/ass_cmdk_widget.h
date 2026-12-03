@@ -21,6 +21,7 @@ class BrowserWindowInterface;
 
 namespace views {
 class View;
+class ViewDecoration;
 class WebView;
 class Widget;
 }  // namespace views
@@ -82,6 +83,8 @@ class AssCommandBarWidget : public views::ViewObserver,
   raw_ptr<views::View> anchor_view_;
   raw_ptr<views::View> content_anchor_view_;
   std::unique_ptr<views::Widget> widget_;
+  raw_ptr<views::View> card_view_ = nullptr;
+  std::unique_ptr<views::ViewDecoration> card_shadow_;
   raw_ptr<views::WebView> web_view_ = nullptr;
   AssChromeWebDelegate web_delegate_;
   AssPopupRevealHelper reveal_helper_;

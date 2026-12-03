@@ -10,6 +10,7 @@
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/scoped_observation.h"
+#include "base/time/time.h"
 #include "chrome/browser/ass_sidebar/ass_chrome_web_delegate.h"
 #include "chrome/browser/ass_sidebar/ass_popup_helpers.h"
 #include "content/public/browser/web_contents_observer.h"
@@ -21,6 +22,7 @@ class BrowserWindowInterface;
 
 namespace views {
 class View;
+class ViewDecoration;
 class WebView;
 class Widget;
 }  // namespace views
@@ -81,9 +83,12 @@ class AssModalWidget : public views::ViewObserver,
   raw_ptr<views::View> anchor_view_ = nullptr;
   std::string host_;
   std::unique_ptr<views::Widget> widget_;
+  raw_ptr<views::View> card_view_ = nullptr;
+  std::unique_ptr<views::ViewDecoration> card_shadow_;
   raw_ptr<views::WebView> web_view_ = nullptr;
   AssChromeWebDelegate web_delegate_;
   AssPopupRevealHelper reveal_helper_;
+  base::TimeTicks opened_at_;
   bool closing_ = false;
 
   base::ScopedObservation<views::View, views::ViewObserver> anchor_observation_{

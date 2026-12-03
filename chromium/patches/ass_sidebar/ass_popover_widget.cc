@@ -11,7 +11,11 @@
 #include "base/no_destructor.h"
 #include "base/strings/escape.h"
 #include "base/task/single_thread_task_runner.h"
+#include "base/time/time.h"
+#include "build/build_config.h"
+#include "chrome/browser/ass_sidebar/ass_peek_mac.h"
 #include "chrome/browser/ass_sidebar/ass_sidebar_view.h"
+#include "chrome/browser/ass_webui/ass_spaces_store.h"
 #include "chrome/browser/ass_webui/ass_webui_controller.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
@@ -23,6 +27,7 @@
 #include "ui/native_theme/native_theme.h"
 #include "ui/views/background.h"
 #include "ui/views/border.h"
+#include "ui/views/controls/native/native_view_host.h"
 #include "ui/views/controls/webview/webview.h"
 #include "ui/views/focus/focus_manager.h"
 #include "ui/views/layout/fill_layout.h"
@@ -34,61 +39,101 @@ namespace ass_sidebar {
 
 namespace {
 
-std::unordered_map<BrowserWindowInterface*, std::unique_ptr<AssPopoverWidget>>&
+std::unordered_map<BrowserWindowInterface *,
+                   std::unique_ptr<AssPopoverWidget>> &
 ActivePopovers() {
   static base::NoDestructor<std::unordered_map<
-      BrowserWindowInterface*, std::unique_ptr<AssPopoverWidget>>>
+      BrowserWindowInterface *, std::unique_ptr<AssPopoverWidget>>>
       widgets;
   return *widgets;
 }
 
-}  // namespace
+struct LastBlurDismiss {
+  uintptr_t browser_addr = 0;
+  std::string kind;
+  std::string param;
+  base::TimeTicks at;
+};
 
-void AssPopoverWidget::ShowForBrowser(BrowserWindowInterface* browser,
-                                      views::View* window_anchor,
-                                      const gfx::Point& anchor_screen_pt,
-                                      bool sidebar_is_right,
-                                      const std::string& kind,
-                                      const std::string& param) {
+LastBlurDismiss &RecentBlurDismiss() {
+  static base::NoDestructor<LastBlurDismiss> last;
+  return *last;
+}
+
+} // namespace
+
+void AssPopoverWidget::ShowForBrowser(
+    BrowserWindowInterface *browser, views::View *window_anchor,
+    const gfx::Point &anchor_screen_pt, bool sidebar_is_right,
+    const std::string &kind, const std::string &param, bool from_top_bar) {
   if (!browser || !window_anchor) {
     return;
   }
-  ActivePopovers().erase(browser);
-  ActivePopovers()[browser] = std::make_unique<AssPopoverWidget>(
-      browser, window_anchor, anchor_screen_pt, sidebar_is_right, kind, param);
+  auto &map = ActivePopovers();
+  if (auto it = map.find(browser);
+      it != map.end() && it->second && !it->second->closing_ &&
+      it->second->kind_ == "space-new" && kind == "space-new") {
+    if (it->second->widget_) {
+      it->second->widget_->Activate();
+    }
+    return;
+  }
+  LastBlurDismiss &recent = RecentBlurDismiss();
+  const uintptr_t addr = reinterpret_cast<uintptr_t>(browser);
+  if (recent.browser_addr == addr && recent.kind == kind &&
+      recent.param == param &&
+      (base::TimeTicks::Now() - recent.at) < base::Milliseconds(250)) {
+    recent = LastBlurDismiss{};
+    return;
+  }
+  recent = LastBlurDismiss{};
+  map.erase(browser);
+  map[browser] = std::make_unique<AssPopoverWidget>(
+      browser, window_anchor, anchor_screen_pt, sidebar_is_right, kind, param,
+      from_top_bar);
 }
 
-void AssPopoverWidget::CloseForBrowser(BrowserWindowInterface* browser) {
+void AssPopoverWidget::CloseForBrowser(BrowserWindowInterface *browser) {
   if (browser) {
     ActivePopovers().erase(browser);
   }
 }
 
-bool AssPopoverWidget::IsOpenForBrowser(BrowserWindowInterface* browser) {
+bool AssPopoverWidget::IsOpenForBrowser(BrowserWindowInterface *browser) {
   return browser && ActivePopovers().contains(browser);
 }
 
-AssPopoverWidget::AssPopoverWidget(BrowserWindowInterface* browser,
-                                   views::View* window_anchor,
-                                   const gfx::Point& anchor_screen_pt,
+AssPopoverWidget::AssPopoverWidget(BrowserWindowInterface *browser,
+                                   views::View *window_anchor,
+                                   const gfx::Point &anchor_screen_pt,
                                    bool sidebar_is_right,
-                                   const std::string& kind,
-                                   const std::string& param)
-    : browser_(browser), window_anchor_(window_anchor) {
+                                   const std::string &kind,
+                                   const std::string &param, bool from_top_bar)
+    : browser_(browser), window_anchor_(window_anchor),
+      from_top_bar_(from_top_bar) {
   anchor_observation_.Observe(window_anchor_);
   InitWidget(anchor_screen_pt, sidebar_is_right, kind, param);
 }
 
 AssPopoverWidget::~AssPopoverWidget() {
   closing_ = true;
+  if (kind_ == "space-new" && browser_ && browser_->GetProfile() &&
+      browser_->GetProfile()->GetPrefs() &&
+      ass_webui::HasDraftSpace(browser_->GetProfile()->GetPrefs())) {
+    ass_webui::CancelDraftSpace(browser_);
+  }
   reveal_helper_.Reset();
   anchor_observation_.Reset();
   if (web_view_) {
+    if (content::WebContents *wc = web_view_->GetWebContents()) {
+      wc->SetDelegate(nullptr);
+    }
     web_view_->SetWebContents(nullptr);
+    web_view_ = nullptr;
   }
   Observe(nullptr);
   if (widget_) {
-    if (views::FocusManager* fm = widget_->GetFocusManager()) {
+    if (views::FocusManager *fm = widget_->GetFocusManager()) {
       fm->UnregisterAccelerators(this);
     }
     widget_observation_.Reset();
@@ -108,25 +153,53 @@ gfx::Rect AssPopoverWidget::ComputeBoundsForSize(int width, int height) const {
 
   int x = anchor_screen_pt_.x();
   int y = anchor_screen_pt_.y();
-  if (is_menu_) {
+  if (kind_ == "bookmark") {
+    x = anchor_screen_pt_.x() - pop_w;
+    y = anchor_screen_pt_.y();
+    x = std::clamp(
+        x, win_bounds.x() + 14,
+        std::max(win_bounds.x() + 14, win_bounds.right() - pop_w - 14));
+    y = std::clamp(
+        y, win_bounds.y() + 14,
+        std::max(win_bounds.y() + 14, win_bounds.bottom() - pop_h - 14));
+  } else if (is_menu_) {
     if (x + pop_w > win_bounds.right() - 12) {
       x = anchor_screen_pt_.x() - pop_w;
     }
     if (y + pop_h > win_bounds.bottom() - 12) {
       y = anchor_screen_pt_.y() - pop_h;
     }
-    x = std::clamp(x, win_bounds.x() + 8,
-                   std::max(win_bounds.x() + 8, win_bounds.right() - pop_w - 8));
-    y = std::clamp(y, win_bounds.y() + 8,
-                   std::max(win_bounds.y() + 8, win_bounds.bottom() - pop_h - 8));
+    x = std::clamp(
+        x, win_bounds.x() + 8,
+        std::max(win_bounds.x() + 8, win_bounds.right() - pop_w - 8));
+    y = std::clamp(
+        y, win_bounds.y() + 8,
+        std::max(win_bounds.y() + 8, win_bounds.bottom() - pop_h - 8));
+  } else if (from_top_bar_) {
+    // Top bar (or collapsed strip) anchor: drop below the bar and align inside
+    // window bounds (right-aligning when triggered from Top Bar Spaces
+    // cluster).
+    const bool prefer_right =
+        anchor_screen_pt_.x() - win_bounds.x() > win_bounds.width() / 2;
+    x = prefer_right ? (anchor_screen_pt_.x() - pop_w)
+                     : (anchor_screen_pt_.x() - 32);
+    y = anchor_screen_pt_.y();
+    x = std::clamp(
+        x, win_bounds.x() + 14,
+        std::max(win_bounds.x() + 14, win_bounds.right() - pop_w - 14));
+    y = std::clamp(
+        y, win_bounds.y() + 44,
+        std::max(win_bounds.y() + 44, win_bounds.bottom() - pop_h - 14));
   } else {
     x = sidebar_is_right_ ? (anchor_screen_pt_.x() - pop_w - 8)
                           : (anchor_screen_pt_.x() + 8);
     y = anchor_screen_pt_.y() - 16;
-    x = std::clamp(x, win_bounds.x() + 16,
-                   std::max(win_bounds.x() + 16, win_bounds.right() - pop_w - 16));
-    y = std::clamp(y, win_bounds.y() + 44,
-                   std::max(win_bounds.y() + 44, win_bounds.bottom() - pop_h - 16));
+    x = std::clamp(
+        x, win_bounds.x() + 16,
+        std::max(win_bounds.x() + 16, win_bounds.right() - pop_w - 16));
+    y = std::clamp(
+        y, win_bounds.y() + 44,
+        std::max(win_bounds.y() + 44, win_bounds.bottom() - pop_h - 16));
   }
   return gfx::Rect(x, y, pop_w, pop_h);
 }
@@ -135,14 +208,30 @@ void AssPopoverWidget::ResizeTo(int width, int height) {
   if (closing_ || !widget_) {
     return;
   }
-  widget_->SetBounds(ComputeBoundsForSize(width, height));
+  const gfx::Rect next = ComputeBoundsForSize(width, height);
+  widget_->SetBounds(next);
+#if BUILDFLAG(IS_MAC)
+  Profile *profile = browser_ ? browser_->GetProfile() : nullptr;
+  const bool system_dark =
+      ui::NativeTheme::GetInstanceForNativeUi()->preferred_color_scheme() ==
+      ui::NativeTheme::PreferredColorScheme::kDark;
+  const SidebarPalette palette = SidebarPalette::Neutral(
+      profile ? profile->GetPrefs() : nullptr, system_dark,
+      profile && profile->IsOffTheRecord());
+  const float r =
+      static_cast<float>(is_menu_ ? std::max(11, palette.radius + 1)
+                                  : std::max(14, palette.radius + 4));
+  InstallMacLiquidGlass(widget_->GetNativeWindow(),
+                        gfx::Rect(0, 0, next.width(), next.height()), r,
+                        palette.dark);
+#endif
 }
 
-void AssPopoverWidget::InitWidget(const gfx::Point& anchor_screen_pt,
+void AssPopoverWidget::InitWidget(const gfx::Point &anchor_screen_pt,
                                   bool sidebar_is_right,
-                                  const std::string& kind,
-                                  const std::string& param) {
-  Profile* profile = browser_ ? browser_->GetProfile() : nullptr;
+                                  const std::string &kind,
+                                  const std::string &param) {
+  Profile *profile = browser_ ? browser_->GetProfile() : nullptr;
   if (!profile || !window_anchor_ || !window_anchor_->GetWidget()) {
     return;
   }
@@ -150,12 +239,17 @@ void AssPopoverWidget::InitWidget(const gfx::Point& anchor_screen_pt,
   anchor_screen_pt_ = anchor_screen_pt;
   sidebar_is_right_ = sidebar_is_right;
   is_menu_ = (kind == "menu");
+  kind_ = kind;
+  param_ = param;
 
-  int pop_w = 340;
-  int pop_h = 468;
+  int pop_w = 376;
+  int pop_h = 560;
   if (kind == "site") {
     pop_w = 328;
     pop_h = 440;
+  } else if (kind == "bookmark") {
+    pop_w = 336;
+    pop_h = 282;
   } else if (kind == "ram") {
     pop_w = 324;
     pop_h = 360;
@@ -179,24 +273,36 @@ void AssPopoverWidget::InitWidget(const gfx::Point& anchor_screen_pt,
   const bool system_dark =
       ui::NativeTheme::GetInstanceForNativeUi()->preferred_color_scheme() ==
       ui::NativeTheme::PreferredColorScheme::kDark;
-  const SidebarPalette palette =
-      SidebarPalette::FromPrefsAndTheme(profile->GetPrefs(), system_dark);
+  const SidebarPalette palette = SidebarPalette::Neutral(
+      profile->GetPrefs(), system_dark, profile->IsOffTheRecord());
 
   auto root = std::make_unique<views::View>();
   root->SetLayoutManager(std::make_unique<views::FillLayout>());
   root->SetPaintToLayer();
   root->layer()->SetFillsBoundsOpaquely(false);
-  const float r = static_cast<float>(
-      is_menu_ ? std::max(10, palette.radius) : std::max(12, palette.radius + 4));
+  const float r =
+      static_cast<float>(is_menu_ ? std::max(11, palette.radius + 1)
+                                  : std::max(14, palette.radius + 4));
   root->layer()->SetRoundedCornerRadius(gfx::RoundedCornersF(r));
   root->layer()->SetIsFastRoundedCorner(true);
+#if BUILDFLAG(IS_MAC)
+  // Native NSVisualEffectView provides frosted Liquid Glass & 1px specular rim;
+  // keep a subtle frosted veil so WebUI text stays crisp over any Space color.
+  root->SetBackground(views::CreateRoundedRectBackground(
+      SkColorSetA(palette.raised, palette.dark ? 48 : 88), r));
+#else
   root->SetBackground(views::CreateRoundedRectBackground(palette.raised, r));
   root->SetBorder(views::CreateRoundedRectBorder(1, r, palette.line));
+#endif
 
   auto wv = std::make_unique<views::WebView>(profile);
+  if (wv->holder()) {
+    const float inner_r = std::max(1.0f, r - 1.0f);
+    wv->holder()->SetNativeViewCornerRadii(gfx::RoundedCornersF(inner_r));
+  }
   web_view_ = root->AddChildView(std::move(wv));
 
-  content::WebContents* wc = web_view_->GetWebContents();
+  content::WebContents *wc = web_view_->GetWebContents();
   web_delegate_.set_focus_manager(widget_->GetFocusManager());
   wc->SetDelegate(&web_delegate_);
   AssChromeWebDelegate::LockZoom(wc);
@@ -209,29 +315,48 @@ void AssPopoverWidget::InitWidget(const gfx::Point& anchor_screen_pt,
       wc, base::BindRepeating(&AssPopoverWidget::ResizeTo,
                               weak_factory_.GetWeakPtr()));
 
-  views::View* root_ptr = widget_->SetContentsView(std::move(root));
+  views::View *root_ptr = widget_->SetContentsView(std::move(root));
   if (web_view_->holder()) {
     const float inner_r = std::max(1.0f, r - 1.0f);
     web_view_->holder()->SetNativeViewCornerRadii(
         gfx::RoundedCornersF(inner_r));
   }
   widget_->LayoutRootViewIfNecessary();
-  reveal_helper_.Prepare(root_ptr, window_anchor_->GetWidget());
+  const gfx::Rect wb = widget_->GetWindowBoundsInScreen();
+#if BUILDFLAG(IS_MAC)
+  InstallMacLiquidGlass(widget_->GetNativeWindow(),
+                        gfx::Rect(0, 0, wb.width(), wb.height()), r,
+                        palette.dark);
+#endif
+  RevealConfig reveal_cfg;
+  reveal_cfg.duration = base::Milliseconds(150);
+  reveal_helper_.Prepare(root_ptr, window_anchor_->GetWidget(), reveal_cfg);
 
+  std::string clean_param = param;
+  std::string focus_param;
+  if (const size_t sep = param.find("|focus="); sep != std::string::npos) {
+    clean_param = param.substr(0, sep);
+    focus_param = param.substr(sep + 7);
+  }
   std::string url = "chrome://ass-popover/?kind=" +
                     base::EscapeQueryParamValue(kind, /*use_plus=*/false);
-  if (!param.empty()) {
-    url += "&param=" + base::EscapeQueryParamValue(param, /*use_plus=*/false);
+  if (!clean_param.empty()) {
+    url += "&param=" +
+           base::EscapeQueryParamValue(clean_param, /*use_plus=*/false);
   }
-  web_view_->LoadInitialURL(GURL(url));
+  if (!focus_param.empty()) {
+    url += "&focus=" +
+           base::EscapeQueryParamValue(focus_param, /*use_plus=*/false);
+  }
   ApplyWebBackground();
+  web_view_->LoadInitialURL(GURL(url));
 
-  if (views::FocusManager* fm = widget_->GetFocusManager()) {
-    fm->RegisterAccelerator(
-        ui::Accelerator(ui::VKEY_ESCAPE, ui::EF_NONE),
-        ui::AcceleratorManager::kNormalPriority, this);
+  if (views::FocusManager *fm = widget_->GetFocusManager()) {
+    fm->RegisterAccelerator(ui::Accelerator(ui::VKEY_ESCAPE, ui::EF_NONE),
+                            ui::AcceleratorManager::kNormalPriority, this);
   }
 
+  shown_at_ = base::TimeTicks::Now();
   widget_->Show();
   widget_->Activate();
   web_view_->RequestFocus();
@@ -242,21 +367,26 @@ void AssPopoverWidget::ApplyWebBackground() {
   if (!web_view_) {
     return;
   }
-  Profile* profile = browser_ ? browser_->GetProfile() : nullptr;
-  const bool system_dark =
-      ui::NativeTheme::GetInstanceForNativeUi()->preferred_color_scheme() ==
-      ui::NativeTheme::PreferredColorScheme::kDark;
-  const SidebarPalette palette = SidebarPalette::FromPrefsAndTheme(
-      profile ? profile->GetPrefs() : nullptr, system_dark);
-  if (content::WebContents* wc = web_view_->GetWebContents()) {
+  if (content::WebContents *wc = web_view_->GetWebContents()) {
     AssChromeWebDelegate::LockZoom(wc);
+#if BUILDFLAG(IS_MAC)
+    ApplyWebContentsBackground(wc, SK_ColorTRANSPARENT);
+#else
+    Profile *profile = browser_ ? browser_->GetProfile() : nullptr;
+    const bool system_dark =
+        ui::NativeTheme::GetInstanceForNativeUi()->preferred_color_scheme() ==
+        ui::NativeTheme::PreferredColorScheme::kDark;
+    const SidebarPalette palette = SidebarPalette::Neutral(
+        profile ? profile->GetPrefs() : nullptr, system_dark,
+        profile && profile->IsOffTheRecord());
     ApplyWebContentsBackground(wc, palette.raised);
+#endif
   }
 }
 
 void AssPopoverWidget::RenderViewReady() { ApplyWebBackground(); }
 
-void AssPopoverWidget::DidFinishNavigation(content::NavigationHandle*) {
+void AssPopoverWidget::DidFinishNavigation(content::NavigationHandle *) {
   ApplyWebBackground();
 }
 
@@ -278,33 +408,67 @@ void AssPopoverWidget::Dismiss() {
     return;
   }
   closing_ = true;
+  if (dismiss_from_blur_) {
+    LastBlurDismiss &recent = RecentBlurDismiss();
+    recent.browser_addr = reinterpret_cast<uintptr_t>(browser_.get());
+    recent.kind = kind_;
+    recent.param = param_;
+    recent.at = base::TimeTicks::Now();
+  }
   CloseForBrowser(browser_);
 }
 
-void AssPopoverWidget::OnViewIsDeleting(views::View*) {
+void AssPopoverWidget::OnViewIsDeleting(views::View *) {
   anchor_observation_.Reset();
   window_anchor_ = nullptr;
   PostDismiss();
 }
 
-void AssPopoverWidget::OnWidgetDestroying(views::Widget*) {
+void AssPopoverWidget::OnWidgetDestroying(views::Widget *) {
   widget_observation_.Reset();
+  reveal_helper_.Reset();
+  if (web_view_) {
+    if (content::WebContents *wc = web_view_->GetWebContents()) {
+      wc->SetDelegate(nullptr);
+    }
+    web_view_->SetWebContents(nullptr);
+    web_view_ = nullptr;
+  }
+  Observe(nullptr);
   if (!closing_) {
     PostDismiss();
   }
 }
 
-void AssPopoverWidget::OnWidgetActivationChanged(views::Widget*, bool active) {
+void AssPopoverWidget::OnWidgetActivationChanged(views::Widget *, bool active) {
   if (active) {
     activated_once_ = true;
+    dismiss_from_blur_ = false;
     return;
   }
+#if BUILDFLAG(IS_MAC)
+  if (IsMacColorPanelVisible()) {
+    return;
+  }
+#endif
   if (activated_once_ && !closing_) {
+    // When triggered from macOS top menu bar (`Spaces -> Create Space`),
+    // NSMenu teardown can bounce focus back to the main window within ~150ms.
+    // Re-activate once during that grace window instead of dismissing &
+    // cancelling the live draft Space.
+    if (kind_ == "space-new" &&
+        (base::TimeTicks::Now() - shown_at_) < base::Milliseconds(260)) {
+      if (widget_) {
+        widget_->Activate();
+      }
+      return;
+    }
+    dismiss_from_blur_ = true;
     PostDismiss();
   }
 }
 
-bool AssPopoverWidget::AcceleratorPressed(const ui::Accelerator& accelerator) {
+bool AssPopoverWidget::AcceleratorPressed(const ui::Accelerator &accelerator) {
   if (accelerator.key_code() == ui::VKEY_ESCAPE) {
     PostDismiss();
     return true;
@@ -316,4 +480,4 @@ bool AssPopoverWidget::CanHandleAccelerators() const {
   return !closing_ && widget_ != nullptr;
 }
 
-}  // namespace ass_sidebar
+} // namespace ass_sidebar

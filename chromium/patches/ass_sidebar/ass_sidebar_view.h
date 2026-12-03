@@ -87,6 +87,9 @@ struct SidebarPalette {
 
   static SidebarPalette FromPrefsAndTheme(const PrefService* prefs,
                                           bool system_dark);
+  static SidebarPalette Neutral(const PrefService* prefs,
+                                bool system_dark,
+                                bool is_off_the_record = false);
 };
 
 // Native Chromium Views sidebar container hosting `chrome://ass-chrome/` inside
@@ -122,6 +125,9 @@ class AssSidebarView : public views::View,
   bool IsPositionInWindowCaption(const gfx::Point& point) const;
   void OnFullscreenChanged();
   const SidebarPalette& palette() const { return palette_; }
+  SkColor EffectiveChromeColor() const {
+    return blend_chrome_color_.value_or(palette_.chrome);
+  }
 
   // views::View:
   gfx::Size CalculatePreferredSize(
@@ -146,7 +152,12 @@ class AssSidebarView : public views::View,
                    const std::string& param,
                    int rel_x,
                    int rel_y);
+  void OpenSpaceStudio(const std::string& kind, const std::string& param);
   void OpenPeek(const GURL& url);
+  void ShowZoomHud(content::WebContents* contents);
+  void HideZoomHud();
+  void OpenBookmarkPopover(const GURL& url, bool already_bookmarked);
+  static AssSidebarView* FromBrowser(BrowserWindowInterface* browser);
   void OnHoverOverlayMouseInside(bool inside);
   void SetBlendChromeColor(std::optional<SkColor> blended);
   void ForwardLibrarySwipe(const std::string& action,
@@ -163,6 +174,7 @@ class AssSidebarView : public views::View,
   content::WebContents* GetWebContents() const;
   bool IsOnFirstSpace() const;
   bool HasBlockingOverlay() const;
+  double SwipeSensitivity() const;
 
  private:
   class ResizeHandleView;
@@ -195,6 +207,9 @@ class AssSidebarView : public views::View,
   bool welcome_prompted_ = false;
   base::OneShotTimer hover_collapse_timer_;
   gfx::SlideAnimation collapse_anim_{this};
+  gfx::SlideAnimation layout_anim_{this};
+  bool was_horizontal_layout_ = false;
+  bool was_collapsed_ = false;
   std::unique_ptr<CompactHoverEventObserver> hover_event_observer_;
   std::unique_ptr<views::EventMonitor> hover_event_monitor_;
   std::unique_ptr<CompactHoverOverlay> hover_overlay_;

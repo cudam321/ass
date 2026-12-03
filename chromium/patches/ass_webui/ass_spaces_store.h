@@ -7,6 +7,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "base/values.h"
 
@@ -27,8 +28,26 @@ std::string NormalizeSpaceId(std::string_view id);
 std::string NormalizeProfileId(std::string_view label);
 
 base::ListValue DefaultSpacesList();
+inline constexpr char kDraftSpaceId[] = "__draft__";
+
 base::ListValue LoadSpacesList(const PrefService* prefs);
+base::ListValue LoadSpacesListWithDraft(const PrefService* prefs);
 void SaveSpacesList(PrefService* prefs, const base::ListValue& spaces);
+bool ReorderSpaces(PrefService* prefs,
+                   const std::vector<std::string>& ordered_ids);
+std::optional<base::DictValue> GetDraftSpace(const PrefService* prefs);
+bool HasDraftSpace(const PrefService* prefs);
+bool BeginDraftSpace(BrowserWindowInterface* browser);
+bool UpdateDraftSpace(Profile* profile, const base::DictValue& patch);
+bool UpdateDraftSpaceThemeColors(PrefService* prefs,
+                                 const base::DictValue& patch);
+bool UpdateDraftSpaceStartArt(PrefService* prefs,
+                              const base::DictValue& start_art);
+bool CommitDraftSpace(BrowserWindowInterface* browser,
+                      const base::DictValue& final_patch,
+                      std::string* created_id_out = nullptr);
+bool CancelDraftSpace(BrowserWindowInterface* browser);
+bool CancelDraftSpaceForProfile(Profile* profile);
 
 bool HasSpaceId(const base::ListValue& spaces, std::string_view id);
 void UpdateActiveSpaceThemeColors(

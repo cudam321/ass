@@ -76,7 +76,7 @@ uint32_t ChromiumAgentBridge::OpenTab(uint64_t agent_id,
   // Always open behind the human's active tab so agents never steal focus or
   // keystrokes from the foreground page.
   NavigateParams params(browser_, gurl, ui::PAGE_TRANSITION_AUTO_TOPLEVEL);
-  params.disposition = WindowOpenDisposition::NEW_BACKGROUND_TAB;
+  params.disposition = WindowOpenDisposition::kNewBackgroundTab;
   params.tabstrip_add_types = AddTabTypes::ADD_NONE;
   Navigate(&params);
 
